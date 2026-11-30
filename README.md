@@ -33,6 +33,7 @@ A powerful and lightweight WhatsApp bot for automating messages, handling comman
     <img src="https://img.shields.io/badge/Star%20Repo-Emmyfrosh-darkgreen?style=for-the-badge&logo=github&logoColor=white&labelColor=darkblue" alt="Star Repo"/>
   </a>
 </div>
+ 
  ---
 
 ## 2. 📲 Connect to WhatsApp
