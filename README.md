@@ -36,6 +36,12 @@ Run the bot
 Scan the QR code from your terminal
 Open WhatsApp → Linked Devices → Link Device
 
+<div align="center">
+  <a href="https://emmyfrosh.name.ng" target="_blank">
+    <img src="https://img.shields.io/badge/Emmyfrosh-Pair%20Site-darkgreen?style=for-the-badge&labelColor=darkblue" alt="PAIR CODE"/>
+  </a>
+</div>
+
 ---
 
 ## ⚙️ Deployment Options
