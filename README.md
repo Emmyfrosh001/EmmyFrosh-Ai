@@ -28,6 +28,11 @@ A powerful and lightweight WhatsApp bot for automating messages, handling comman
   <img src='https://img.shields.io/badge/FORK_REPOSITORY-008000?style=for-the-badge&logo=github&logoColor=white&labelColor=000000'/>
 </a>
 
+<div align="center">
+  <a href="https://github.com/Emmyfrosh001/EmmyFrosh-Ai" target="_blank">
+    <img src="https://img.shields.io/badge/Star%20Repo-Emmyfrosh-darkgreen?style=for-the-badge&logo=github&logoColor=white&labelColor=darkblue" alt="Star Repo"/>
+  </a>
+</div>
  ---
 
 ## 2. 📲 Connect to WhatsApp
