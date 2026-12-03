@@ -6,17 +6,19 @@ const DataBase = require("../../lib/database.js");
 global.database = global.database || new DataBase(process.env.DATABASE_URL);
 
 // Trusted hosts your reviewed raw plugin URLs are served from.
-// Add any other domain you ever deploy the plugin hub to.
+// A domain here also allows its subdomains, e.g. "emmyfrosh.name.ng"
+// allows plugin.emmyfrosh.name.ng too.
 const ALLOWED_HOSTS = [
-  "raw.githubusercontent.com",
-  "plugin-emmyfrosh.onrender.com",
   "emmyfrosh.name.ng",
+  "plugin.emmyfrosh.name.ng",
 ];
 
 function isAllowedUrl(str) {
   try {
     const u = new URL(str);
-    return ALLOWED_HOSTS.includes(u.hostname);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    const host = u.hostname.toLowerCase();
+    return ALLOWED_HOSTS.some((d) => host === d || host.endsWith("." + d));
   } catch {
     return false;
   }
@@ -36,7 +38,7 @@ module.exports = [
       if (!text || !isAllowedUrl(text)) {
         return reply(
           "Please provide a valid raw plugin URL from a trusted source.\n\n" +
-          "Example:\naddplugin http://plugin-emmyfrosh.onrender.com/raw/<id>.js"
+          "Example:\n.install https://plugin.emmyfrosh.name.ng/raw/<id>.js"
         );
       }
 
@@ -45,7 +47,11 @@ module.exports = [
       }
 
       try {
-        const response = await axios.get(text, { timeout: 15000 });
+        const response = await axios.get(text, {
+          timeout: 15000,
+          responseType: "text",
+          transformResponse: (r) => r, // keep it as plain text, never parse it
+        });
         const pluginCode = response.data;
 
         if (typeof pluginCode !== "string" || !pluginCode.trim()) {
