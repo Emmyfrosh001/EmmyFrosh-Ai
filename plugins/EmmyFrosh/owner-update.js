@@ -1,6 +1,7 @@
 const axios = require('axios');
 const fs = require('fs');
 const path = require("path");
+const { execSync } = require('child_process');
 const AdmZip = require("adm-zip");
 
 // The commit hash is kept in a tiny JSON file instead of SQLite. The sqlite3
@@ -9,12 +10,32 @@ const AdmZip = require("adm-zip");
 // overwritten by updates (copyFolderSync skips *.json), so it persists.
 const HASH_FILE = path.join(__dirname, 'update_hash.json');
 
+// Which GitHub repo/branch to update from. Change in .env if your repo is different:
+//   UPDATE_REPO=YourUser/YourRepo
+//   UPDATE_BRANCH=main
+const REPO = (process.env.UPDATE_REPO || 'Emmyfrosh001/EmmyFrosh-Ai').trim();
+const BRANCH = (process.env.UPDATE_BRANCH || 'main').trim();
+
 // Returns the saved commit hash, or null if no baseline has ever been set
 // (fresh deploy, or an older deploy from before this file existed).
 function getCommitHash() {
   try {
     const saved = JSON.parse(fs.readFileSync(HASH_FILE, 'utf8')).commitHash;
     return saved || null;
+  } catch {
+    return null;
+  }
+}
+
+// Fallback baseline: the bot was cloned with git, so the folder knows which
+// commit it was installed from. Used when update_hash.json is missing.
+function getLocalGitHash() {
+  try {
+    return execSync('git rev-parse HEAD', {
+      cwd: path.resolve(__dirname, '..', '..'),
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5000,
+    }).toString().trim() || null;
   } catch {
     return null;
   }
@@ -50,35 +71,28 @@ module.exports = {
 
     const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-    // "now" is required to actually apply an update. Plain ".update" only
-    // checks and reports — it never downloads or restarts anything.
-    const shouldApply = (args[0] || "").toLowerCase() === "now";
+    // "now"   = apply the update if there is one.
+    // "force" = apply even if the bot already looks up to date.
+    // Plain ".update" only checks and reports — it never downloads or restarts anything.
+    const mode = (args[0] || "").toLowerCase();
+    const force = mode === "force";
+    const shouldApply = mode === "now" || force;
 
     try {
       await react("🔎");
 
       const { data: commitData } = await axios.get(
-        "https://api.github.com/repos/Emmyfrosh001/EmmyFrosh-Ai/commits/main",
-        { headers: { "User-Agent": "EmmyFrosh-Ai-Updater" }, timeout: 20000 }
+        `https://api.github.com/repos/${REPO}/commits/${BRANCH}`,
+        {
+          headers: { "User-Agent": "EmmyFrosh-Ai-Updater", "Cache-Control": "no-cache" },
+          params: { t: Date.now() }, // skip GitHub's short cache so a fresh push shows up at once
+          timeout: 20000,
+        }
       );
 
-      const currentHash = getCommitHash();
+      // saved hash first, then the git clone's own commit, otherwise unknown
+      const currentHash = getCommitHash() || getLocalGitHash();
       const newHash = commitData.sha;
-
-      // ✅ FIX: no baseline yet (fresh/older deploy with no update_hash.json).
-      // Previously this fell back to the string "unknown", which could never
-      // equal a real commit SHA, so the very first .update after any deploy
-      // ALWAYS reported "Update Available" — even when the running code was
-      // already current. There's no reliable way to compare what's actually
-      // running against GitHub without a baseline, so instead of guessing
-      // "out of date" we adopt GitHub's current commit AS the baseline and
-      // report up to date. This also means plain ".update" never silently
-      // downloads/overwrites anything — only ".update now" ever does that.
-      if (!currentHash) {
-        setCommitHash(newHash);
-        await clearReaction();
-        return await say("✔️ *Bot is up to date!*");
-      }
 
       const commitAuthor = commitData.commit?.author?.name || "unknown";
       const commitDateObj = commitData.commit?.author?.date ? new Date(commitData.commit.author.date) : null;
@@ -89,12 +103,30 @@ module.exports = {
         ? commitDateObj.toLocaleTimeString("en-GB", { timeZone: "Africa/Lagos", hour12: false })
         : "unknown";
 
-      if (currentHash === newHash) {
+      // Only say "up to date" when we KNOW the bot is on GitHub's latest commit.
+      // With no saved baseline (fresh deploy / files deleted) we can't know, so we
+      // treat it as an update instead of silently adopting GitHub's commit.
+      if (currentHash && currentHash === newHash && !force) {
         await clearReaction();
         return await say("✔️ *Bot is up to date!*");
       }
 
-      // There IS an update.
+      // There IS an update. List which files changed (new plugins show as 🆕).
+      let changedList = "";
+      if (currentHash) {
+        try {
+          const { data: cmp } = await axios.get(
+            `https://api.github.com/repos/${REPO}/compare/${currentHash}...${newHash}`,
+            { headers: { "User-Agent": "EmmyFrosh-Ai-Updater" }, timeout: 15000 }
+          );
+          const files = (cmp.files || []).map(f => `${f.status === "added" ? "🆕" : f.status === "removed" ? "🗑️" : "✏️"} ${f.filename}`);
+          if (files.length) {
+            changedList = `\n\n📄 *Changed files:*\n${files.slice(0, 15).join("\n")}` +
+              (files.length > 15 ? `\n...and ${files.length - 15} more` : "");
+          }
+        } catch {}
+      }
+
       const updateCard =
 `*⬆️ 卄 Update Available 卄 ⬆️*
 
@@ -102,7 +134,7 @@ module.exports = {
 🗓️ Date: ${commitDateStr}
 🕒 Time: ${commitTimeStr}
 
-⚡ New updates are available!
+⚡ New updates are available!${changedList}
 
 📥 To install: *.update now*
 ━━━━━━━━━━━━━━━━━━━━`;
@@ -121,7 +153,7 @@ module.exports = {
       const tempUpdatePath = path.join(projectRoot, 'temp_update');
 
       const zipRes = await axios.get(
-        "https://github.com/Emmyfrosh001/EmmyFrosh-Ai/archive/main.zip",
+        `https://github.com/${REPO}/archive/${BRANCH}.zip`,
         { responseType: "arraybuffer", timeout: 120000, headers: { "User-Agent": "EmmyFrosh-Ai-Updater" } }
       );
       fs.writeFileSync(zipPath, zipRes.data);
