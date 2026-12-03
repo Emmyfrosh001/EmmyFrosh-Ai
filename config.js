@@ -57,3 +57,70 @@ global.msg = {
 };
 
 //==========================
+
+
+//======= MOD & SUDO SESSION GUARD =======\\
+// Restart (files kept)                    -> mods & sudo are KEPT
+// Files deleted + deployed again          -> mods & sudo are CLEARED
+// New SESSION_ID or changed RESET_TOKEN   -> mods & sudo are CLEARED
+// After a clear, only OWNER_NUMBER + MOD_NUMBERS / SUDO from .env remain.
+(function startSessionGuard() {
+  if (global.__sessionGuardStarted) return;
+  global.__sessionGuardStarted = true;
+
+  const fs = require("fs");
+  const path = require("path");
+  const crypto = require("crypto");
+  const MARKER = path.join(process.cwd(), ".modsudo-marker.json");
+
+  const toJids = (v) => [...new Set(
+    String(v || "")
+      .split(/[,\s]+/)
+      .map((n) => n.replace(/\D/g, ""))
+      .filter((n) => n.length >= 7)
+      .map((n) => n + "@s.whatsapp.net")
+  )];
+
+  const currentFp = () =>
+    crypto
+      .createHash("sha256")
+      .update(`${process.env.SESSION_ID || global.session || ""}::${process.env.RESET_TOKEN || ""}`)
+      .digest("hex")
+      .slice(0, 32);
+
+  // marker file lives next to the bot files: deleted files = marker gone = fresh deploy
+  const loadMarker = () => {
+    const fp = currentFp();
+    try {
+      const m = JSON.parse(fs.readFileSync(MARKER, "utf8"));
+      if (m && m.id && m.fp === fp) return m;
+    } catch {}
+    const fresh = { id: crypto.randomBytes(8).toString("hex"), fp };
+    try { fs.writeFileSync(MARKER, JSON.stringify(fresh)); } catch {}
+    return fresh;
+  };
+
+  let marker = null;
+
+  const check = () => {
+    try {
+      if (!global.db) return;
+      if (!global.db.settings) global.db.settings = {};
+      if (!marker) marker = loadMarker();
+
+      // already stamped by this deploy -> keep the lists
+      if (global.db.settings.modSudoId === marker.id) return;
+
+      global.db.setmod = toJids(`${process.env.MOD_NUMBERS || ""},${process.env.OWNER_NUMBER || ""}`);
+      global.db.setsudo = toJids(`${process.env.SUDO || ""},${process.env.OWNER_NUMBER || ""}`);
+      global.db.settings.modSudoId = marker.id;
+
+      // save only once the database is really loaded (not the empty startup one)
+      if (global.db.users && Object.keys(global.db.users).length) {
+        Promise.resolve(global.flushDB?.()).catch(() => {});
+      }
+    } catch {}
+  };
+
+  setInterval(check, 5000).unref?.();
+})();
