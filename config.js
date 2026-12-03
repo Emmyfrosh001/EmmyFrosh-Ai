@@ -56,14 +56,11 @@ global.msg = {
     gcban: '🚫 𝘁𝗵𝗶𝘀 𝗴𝗿𝗼𝘂𝗽 𝗶𝘀 𝗯𝗮𝗻𝗻𝗲𝗱 𝗳𝗿𝗼𝗺 𝘂𝘀𝗶𝗻𝗴 𝗯𝗼𝘁 𝗰𝗼𝗺𝗺𝗮𝗻𝗱𝘀.'
 };
 
-//==========================
-
-
-//======= MOD & SUDO SESSION GUARD =======\\
+////======= MOD & SUDO SESSION GUARD =======\\
 // Restart (files kept)                    -> mods & sudo are KEPT
 // Files deleted + deployed again          -> mods & sudo are CLEARED
 // New SESSION_ID or changed RESET_TOKEN   -> mods & sudo are CLEARED
-// After a clear, only OWNER_NUMBER + MOD_NUMBERS / SUDO from .env remain.
+// After a clear, only MOD_NUMBERS / SUDO from .env remain (nobody else).
 (function startSessionGuard() {
   if (global.__sessionGuardStarted) return;
   global.__sessionGuardStarted = true;
@@ -100,6 +97,13 @@ global.msg = {
     return fresh;
   };
 
+  // true once the real database has been loaded (not just the empty startup stub)
+  const dbLoaded = () =>
+    ["users", "database", "groups", "warns", "sticker", "plugins"].some((k) => {
+      const v = global.db[k];
+      return v && typeof v === "object" && Object.keys(v).length > 0;
+    });
+
   let marker = null;
 
   const check = () => {
@@ -111,16 +115,13 @@ global.msg = {
       // already stamped by this deploy -> keep the lists
       if (global.db.settings.modSudoId === marker.id) return;
 
-      global.db.setmod = toJids(`${process.env.MOD_NUMBERS || ""},${process.env.OWNER_NUMBER || ""}`);
-      global.db.setsudo = toJids(`${process.env.SUDO || ""},${process.env.OWNER_NUMBER || ""}`);
+      global.db.setmod = toJids(process.env.MOD_NUMBERS);
+      global.db.setsudo = toJids(process.env.SUDO);
       global.db.settings.modSudoId = marker.id;
 
-      // save only once the database is really loaded (not the empty startup one)
-      if (global.db.users && Object.keys(global.db.users).length) {
-        Promise.resolve(global.flushDB?.()).catch(() => {});
-      }
+      if (dbLoaded()) Promise.resolve(global.flushDB?.()).catch(() => {});
     } catch {}
   };
 
-  setInterval(check, 5000).unref?.();
+  setInterval(check, 1000).unref?.();
 })();
