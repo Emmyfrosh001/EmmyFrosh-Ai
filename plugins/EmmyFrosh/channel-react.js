@@ -1,11 +1,23 @@
 // plugins/EmmyFrosh/chreact.js
-// EMMYFROSH-AI — React to a WhatsApp channel post (Adeel API)
+// EMMYFROSH-AI — React to a WhatsApp channel post (OmegaTech API, no key)
 
 const axios = require('axios');
+const https = require('https');
 
-const API_URL = process.env.CHREACT_API_URL || 'https://adeel-api-f6e4b06d1510.herokuapp.com/api/chreact';
+// Both are official mirrors of the same API; the second is used if the first fails.
+const API_URLS = process.env.CHREACT_API_URL
+    ? [process.env.CHREACT_API_URL]
+    : [
+        'https://api.omegatech.app/api/Fun/Rch',
+        'https://omegatech-api.dixonomega.tech/api/Fun/Rch'
+    ];
+const API_VERSION = process.env.CHREACT_API_VERSION || 'v1';
 const DEFAULT_EMOJIS = ['❤️', '👍', '🔥'];
 const MAX_EMOJIS = 10;
+
+const http = axios.create({
+    httpsAgent: new https.Agent({ family: 4, keepAlive: false })
+});
 
 const USAGE = (prefix) => `🎯 *ᴄʜʀᴇᴀᴄᴛ ᴜꜱᴀɢᴇ*
 
@@ -43,6 +55,27 @@ const parseEmojis = (input) => {
     return { emojis };
 };
 
+// Tries each mirror (2 attempts each) until one answers.
+async function callApi(url, emojiStr) {
+    let lastErr;
+    for (const base of API_URLS) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                return await http.get(base, {
+                    params: { action: 'react', url, emoji: emojiStr, version: API_VERSION },
+                    timeout: 60000
+                });
+            } catch (e) {
+                lastErr = e;
+                // API answered with an error (4xx) -> no point retrying
+                if (e.response && e.response.status < 500 && e.response.status !== 429) throw e;
+                await new Promise((r) => setTimeout(r, 800));
+            }
+        }
+    }
+    throw lastErr;
+}
+
 module.exports = [
     {
         command: ["chreact"],
@@ -74,31 +107,33 @@ module.exports = [
 
                 await react('⏳');
 
-                // response: { status: true, result: { url, emojis, servers_used, message } }
-                const emojiStr = emojis.join(',');
-                const { data } = await axios.get(API_URL, {
-                    params: { url, emojis: emojiStr, emoji: emojiStr },
-                    timeout: 60000
-                });
+                // response: { success, data: { emojis: [..], reaction, status, message, workers: {total,success,queued,failed}, delivered, success } }
+                const { data } = await callApi(url, emojis.join(','));
 
-                const r = data?.result || {};
-                if (!data?.status) {
+                const r = data?.data || {};
+                const ok = data?.success !== false && r.success !== false && r.delivered !== false;
+                if (!ok) {
                     await react('❌');
                     return reply(`❌ *Reaction failed!*\n\n${txt(r.message || data?.message || data?.error) || 'Unknown error'}`);
                 }
 
-                const shownEmojis = (r.emojis ? String(r.emojis).split(',') : emojis).join(' ');
+                const shownEmojis = (Array.isArray(r.emojis) && r.emojis.length ? r.emojis : emojis).join(' ');
+                const w = r.workers || {};
+                const workers = w.total !== undefined ? `${w.total}` : '-';
+                const state = txt(r.status) || 'Sent';
+
                 await Promise.all([react(''), reply(`╭━━━〘 *ᴇᴍᴍʏꜰʀᴏꜱʜ-ᴀɪ* 〙━━━━❒
-┃▸  *ꜱᴜᴄᴄᴇꜱꜱ!* ʀᴇᴀᴄᴛɪᴏɴ ꜱᴇɴᴛ
+┃▸  *ꜱᴜᴄᴄᴇꜱꜱ!* ʀᴇᴀᴄᴛɪᴏɴ ${smallCaps(state)}
 ┃▸ 🎯 *ᴄʜᴀɴɴᴇʟ:* ${smallCaps(ids.channelId)}
 ┃▸ 📝 *ᴘᴏꜱᴛ:* ${ids.postId}
 ┃▸ 😊*ʀᴇᴀᴄᴛɪᴏɴ:* ${shownEmojis}
-┃▸ 🖥️ *ꜱᴇʀᴠᴇʀꜱ ᴜꜱᴇᴅ:* ${r.servers_used ?? '-'}
+┃▸ 🖥️ *ꜱᴇʀᴠᴇʀꜱ ᴜꜱᴇᴅ:* ${workers}
 ╰───────────╯
 > *𝛯⁠𝛭⁠𝛭⁠𝑌⁠𝐹⁠𝑅⁠𝛩⁠𝑆⁠𝛨⁠ ⁠⁩💔*`)]);
             } catch (error) {
                 const status = error.response?.status;
-                const apiMsg = txt(error.response?.data?.result?.message || error.response?.data?.message || error.response?.data?.error);
+                const d = error.response?.data;
+                const apiMsg = txt(d?.data?.message || d?.message || d?.error);
                 console.error('[CHREACT] Error:', status || '', apiMsg || error.message);
                 await react('❌');
                 await reply(`❌ *Error processing request!*\n\n*Error:* ${apiMsg || error.message}${status ? ` (HTTP ${status})` : ''}`);
