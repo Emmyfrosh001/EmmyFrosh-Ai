@@ -28,8 +28,11 @@ const TMP_DIR = path.join(process.cwd(), "tmp");
 fs.mkdirSync(TMP_DIR, { recursive: true });
 process.env.TMPDIR = TMP_DIR;
 
-// Private: remove this key before sharing this file or pushing it to GitHub.
-process.env.PAKIDEV_API_KEY ||= "sk_live_01518b51f8008039b18a8cdcacccd481f8f28de098ce4138d4cad9759b58d01c";
+// The Pakidev key lives in lib/emmykey.txt (or lib/emmykey) inside the bot folder.
+for (const name of ["lib/emmykey.txt", "lib/emmykey"]) {
+  if (process.env.PAKIDEV_API_KEY) break;
+  try { process.env.PAKIDEV_API_KEY = fs.readFileSync(path.join(process.cwd(), name), "utf8").trim(); } catch (e) {}
+}
 
 const CONFIG = {
   MAX_FILE_SIZE: 100 * 1024 * 1024, // 100MB
@@ -43,7 +46,7 @@ const CONFIG = {
 
 // Built-in APIs.
 const DEFAULT_APIS = [
-  "both|https://api.pakidev.com/v1/youtube?url={url}", // needs PAKIDEV_API_KEY in .env
+  "both|https://api.pakidev.com/v1/youtube?url={url}", // key comes from lib/emmykey.txt
   "video|https://apis.davidcyril.name.ng/download/ytmp4?url={url}",
   "audio|https://apis.davidcyril.name.ng/download/ytmp3?url={url}",
 ];
