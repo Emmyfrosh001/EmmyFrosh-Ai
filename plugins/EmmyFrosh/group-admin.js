@@ -1,3 +1,48 @@
+// .membertag: the admin badge is only requested when the bot really is an admin.
+const DEFAULT_LABEL = "𝛯𝛭𝛭𝑌𝐹𝑅𝛩𝑆𝛨";
+let busy = false; // the encoder patch is global, so one run at a time
+
+const bare = (jid) => String(jid || "").replace(/:\d+(?=@)/, "");
+
+async function isBotAdmin(ednut, chat) {
+  const me = [ednut.user?.id, ednut.user?.lid].filter(Boolean).map(bare);
+  const { participants } = await ednut.groupMetadata(chat);
+  return participants.some(
+    (p) => p.admin && [p.id, p.lid, p.jid, p.phoneNumber].some((j) => j && me.includes(bare(j)))
+  );
+}
+
+async function setMemberTag(ednut, chat, label, badge) {
+  const { proto } = await import("@whiskeysockets/baileys");
+  const orig = proto.MemberLabel.encode;
+  // older Baileys builds don't know showAdminBadge (field 3), so write it by hand
+  if (!orig.toString().includes("showAdminBadge")) {
+    proto.MemberLabel.encode = function (msg, writer) {
+      const w = orig(msg, writer);
+      if (msg?.showAdminBadge === true) w.uint32(24).bool(true);
+      return w;
+    };
+  }
+  try {
+    await ednut.relayMessage(
+      chat,
+      {
+        protocolMessage: {
+          type: 30,
+          memberLabel: {
+            label,
+            labelTimestamp: Math.floor(Date.now() / 1000),
+            showAdminBadge: badge,
+          },
+        },
+      },
+      { additionalNodes: [{ tag: "meta", attrs: { tag_reason: "user_update", appdata: "member_tag" } }] }
+    );
+  } finally {
+    proto.MemberLabel.encode = orig;
+  }
+}
+
 module.exports = [
   {
     command: ["promote"],
@@ -179,5 +224,35 @@ module.exports = [
         if (global.log) global.log("ERROR", `Unmute Error: ${err.message || err}`);
       }
     }
+  },
+
+  {
+    command: ["membertag"],
+    alias: ["mtag","adminbadge"],
+    description: "Set the bot's member tag in this group",
+    category: "Group",
+    ban: true,
+    gcban: true,
+    group: true,
+    async execute(m, { ednut, text, reply, isOwner, isStrictOwner }) {
+      if (!isOwner && !isStrictOwner) return reply("❌ Owner only.");
+      if (!m.chat.endsWith("@g.us")) return reply("❌ Use this in a group.");
+
+      const label = String(text || "").trim() || DEFAULT_LABEL;
+      if (label.length > 30) return reply("❌ Keep the tag to 30 characters or fewer.");
+      if (busy) return reply("⏳ Please wait, another tag is being set.");
+
+      busy = true;
+      try {
+        const admin = await isBotAdmin(ednut, m.chat);
+        await setMemberTag(ednut, m.chat, label, admin);
+        await reply(`✅ Member tag set to *${label}*${admin ? "" : " (no admin badge: I'm not an admin here)"}`);
+      } catch (e) {
+        console.log("[MEMBERTAG ERROR]", e);
+        await reply(`❌ Could not set the tag: ${e.message}`);
+      } finally {
+        busy = false;
+      }
+    },
   }
 ];
