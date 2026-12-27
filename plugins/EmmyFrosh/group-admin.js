@@ -1,5 +1,5 @@
 // .membertag: the admin badge is only requested when the bot really is an admin.
-const DEFAULT_LABEL = "𝛯𝛭𝛭𝑌𝐹𝑅𝛩𝑆𝛨";
+const DEFAULT_LABEL = " 𝛯𝛭𝛭𝑌𝐹𝑅𝛩𝑆𝛨 ";
 let busy = false; // the encoder patch is global, so one run at a time
 
 const bare = (jid) => String(jid || "").replace(/:\d+(?=@)/, "");
@@ -252,6 +252,41 @@ module.exports = [
         await reply(`❌ Could not set the tag: ${e.message}`);
       } finally {
         busy = false;
+      }
+    },
+  },
+
+  {
+    command: ["setgpp"],
+    alias: ["setppgc", "setgcpp"],
+    description: "Set the group's profile picture",
+    category: "Group",
+    ban: true,
+    gcban: true,
+    group: true,
+    async execute(m, { ednut, isBotAdmins, isAdmins, reply }) {
+      try {
+        if (!m.chat.endsWith("@g.us")) return reply("❌ Use this in a group.");
+        if (!isBotAdmins) return reply("I need to be an admin to use this command.");
+        if (!isAdmins) return reply("You need to be an admin to use this command.");
+
+        // the picture can be sent with .setgpp as its caption, or replied to
+        const unwrap = (msg) =>
+          msg?.ephemeralMessage?.message || msg?.viewOnceMessage?.message || msg?.viewOnceMessageV2?.message || msg;
+        const own = unwrap(m.message);
+        const context = own?.extendedTextMessage?.contextInfo || m.msg?.contextInfo;
+        const image = own?.imageMessage || unwrap(context?.quotedMessage)?.imageMessage;
+        if (!image) return reply("❌ Reply to a picture with .setgpp, or send a picture with .setgpp as the caption.");
+
+        const { downloadContentFromMessage } = await import("@whiskeysockets/baileys");
+        const chunks = [];
+        for await (const chunk of await downloadContentFromMessage(image, "image")) chunks.push(chunk);
+
+        await ednut.updateProfilePicture(m.chat, Buffer.concat(chunks));
+        await reply("✅ Group profile picture updated!");
+      } catch (e) {
+        console.log("[SETGPP ERROR]", e);
+        reply("❌ Could not set the group picture.");
       }
     },
   }
