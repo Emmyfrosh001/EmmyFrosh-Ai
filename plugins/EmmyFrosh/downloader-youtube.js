@@ -46,6 +46,7 @@ const CONFIG = {
 
 // Built-in APIs.
 const DEFAULT_APIS = [
+  "both|https://api.omegatech.app/api/download/all?action=resolve&url={url}&engine=auto",
   "both|https://api.pakidev.com/v1/youtube?url={url}", // key comes from lib/emmykey.txt
   "video|https://apis.davidcyril.name.ng/download/ytmp4?url={url}",
   "audio|https://apis.davidcyril.name.ng/download/ytmp3?url={url}",
@@ -237,6 +238,15 @@ function walk(o, key, out, depth) {
 }
 
 function pickUrl(data, kind) {
+  // Omegatech style: separate data.video / data.audio lists
+  if (Array.isArray(data?.data?.video) || Array.isArray(data?.data?.audio)) {
+    const list = (data.data[kind] || []).filter((x) => /^https?:\/\//i.test(x?.url));
+    // best quality up to 720p (smaller, faster to send); otherwise the smallest offered
+    const q = (x) => parseInt(x.quality, 10) || 0;
+    const sorted = [...list].sort((a, b) => q(b) - q(a));
+    const best = kind === "video" ? sorted.find((x) => q(x) <= 720) || sorted[sorted.length - 1] : sorted[0];
+    return best ? best.url : null;
+  }
   const found = [];
   walk(data, "", found, 0);
   let best = null;
@@ -353,11 +363,18 @@ async function sendMedia(ednut, m, kind, url, caption, fileName) {
     try { await fd.read(head, 0, 12, 0); } finally { await fd.close(); }
     const isMp4 = head.toString("latin1", 4, 8) === "ftyp";
     const text = /^\s*[<{]/.test(head.toString("latin1"));
-    if (text || (kind === "video" && !isMp4)) throw new Error("server sent something that isn't a playable file");
+    // with ffmpeg, other containers (webm etc.) are fine: makePlayable converts them
+    if (text || (kind === "video" && !isMp4 && !(await hasFfmpeg()))) {
+      console.log("[YT] rejected file:", res.headers?.["content-type"], size, "bytes, starts:", JSON.stringify(head.toString("latin1")));
+      throw new Error("server sent something that isn't a playable file");
+    }
 
     let message;
     if (kind === "video") {
-      message = { video: { url: file }, mimetype: "video/mp4", caption };
+      let video = file;
+      if (await hasFfmpeg()) video = await makePlayable(file, path.join(dir, "video.mp4"));
+      else console.log("[YT] ffmpeg not found: sending video unconverted, it may not play");
+      message = { video: { url: video }, mimetype: "video/mp4", caption };
     } else {
       let audio = file;
       let mimetype = "audio/mpeg";
@@ -383,8 +400,13 @@ const isCancel = (e) => e && (e.code === "ERR_CANCELED" || e.name === "CanceledE
 // (the slower one is cancelled). If both fail, move on to the next 2.
 async function resolveLink(apis, videoUrl, kind, errors) {
   const ordered = orderApis(apis);
-  for (let i = 0; i < ordered.length; i += 2) {
-    const batch = ordered.slice(i, i + 2);
+  // Omegatech often offers only 1080p video (can exceed the size limit): use it for video only if the rest fail
+  const isBackup = (a) => kind === "video" && a.name === "api.omegatech.app";
+  const batches = [];
+  for (const tier of [ordered.filter((a) => !isBackup(a)), ordered.filter(isBackup)]) {
+    for (let i = 0; i < tier.length; i += 2) batches.push(tier.slice(i, i + 2));
+  }
+  for (const batch of batches) {
     const ctrls = batch.map(() => new AbortController());
     try {
       const winner = await Promise.any(
@@ -496,7 +518,28 @@ function ensureYtDlp() {
   return installing;
 }
 
-const FFMPEG = process.env.FFMPEG_PATH || (() => { try { return require("ffmpeg-static"); } catch (e) { return null; } })() || "ffmpeg";
+// use whichever ffmpeg actually exists: FFMPEG_PATH, ffmpeg-static, @ffmpeg-installer, then the system one
+function findFfmpeg() {
+  const sources = [
+    () => process.env.FFMPEG_PATH,
+    () => require("ffmpeg-static"),
+    () => require("@ffmpeg-installer/ffmpeg").path,
+  ];
+  for (const get of sources) {
+    try {
+      const bin = get();
+      if (bin && fs.existsSync(bin)) {
+        try { fs.chmodSync(bin, 0o755); } catch (e) {}
+        console.log("[YT] using ffmpeg at", bin);
+        return bin;
+      }
+    } catch (e) {
+      console.log("[YT] ffmpeg source unavailable:", e.message.split("\n")[0]);
+    }
+  }
+  return "ffmpeg";
+}
+const FFMPEG = findFfmpeg();
 let ffmpegCheck = null; // checked once, then remembered
 const hasFfmpeg = () =>
   (ffmpegCheck ||= new Promise((resolve) => execFile(FFMPEG, ["-version"], (e) => resolve(!e))));
@@ -548,7 +591,8 @@ async function ytDlpSend(ednut, m, kind, videoUrl, makeCaption, fileNameBase) {
 
     const ext = kind === "video" ? "mp4" : ffmpeg ? "mp3" : "m4a";
     const mime = ext === "mp3" ? "audio/mpeg" : "audio/mp4";
-    const file = path.join(dir, `media.${ext}`);
+    let file = path.join(dir, `media.${ext}`);
+    if (kind === "video" && ffmpeg && fs.existsSync(file)) file = await makePlayable(file, path.join(dir, "video.mp4"));
     const stat = await fs.promises.stat(file).catch(() => null);
     if (!stat) throw new Error("no file produced (video is probably over the size limit)");
     if (stat.size > CONFIG.MAX_FILE_SIZE) return { tooLarge: stat.size };
@@ -564,6 +608,37 @@ async function ytDlpSend(ednut, m, kind, videoUrl, makeCaption, fileNameBase) {
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+// ─── Make videos playable on WhatsApp ───────────────────────────
+// WhatsApp wants H.264 (yuv420p) video + AAC audio in an MP4 with the index at the front.
+const probe = (file) =>
+  new Promise((resolve) => execFile(FFMPEG, ["-hide_banner", "-i", file], (e, out, err) => resolve(String(err))));
+
+async function makePlayable(input, output) {
+  const info = await probe(input);
+  const video = info.split("\n").find((l) => /Stream #.*Video:/.test(l) && !/attached pic/.test(l));
+  if (!video) throw new Error("server sent a file with no video in it");
+  const audio = info.split("\n").find((l) => /Stream #.*Audio:/.test(l));
+  const videoOk = /Video: h264/.test(video) && /yuv420p[(,]/.test(video) && !/High (10|4:)/.test(video);
+  const audioOk = !audio || /Audio: aac \(LC\)/.test(audio);
+
+  const args = ["-y", "-v", "error", "-i", input, "-map", "0:V:0", "-map", "0:a:0?"];
+  args.push(...(videoOk
+    ? ["-c:v", "copy"]
+    : ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-profile:v", "main", "-pix_fmt", "yuv420p",
+       "-vf", "scale='min(854,iw)':-2"]));
+  args.push(...(audioOk ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "128k", "-ac", "2"]));
+  args.push("-movflags", "+faststart", output);
+
+  console.log(`[YT] preparing video (video ${videoOk ? "copied" : "converted"}, audio ${audioOk ? "copied" : "converted"})`);
+  await new Promise((resolve, reject) =>
+    execFile(FFMPEG, args, { timeout: 600000, maxBuffer: 10 * 1024 * 1024 }, (e, out, err) =>
+      e ? reject(new Error(`video could not be converted: ${String(err).trim().split("\n").pop() || e.message}`.slice(0, 200))) : resolve()
+    )
+  );
+  if ((await fs.promises.stat(output)).size > CONFIG.MAX_FILE_SIZE) throw new Error("converted video is over the size limit");
+  return output;
 }
 
 // ─── Error text ─────────────────────────────────────────────────
@@ -602,7 +677,7 @@ module.exports = [
 
       if (lock.has(m.sender)) return reply("⏳ You have an active download. Please wait.");
       lock.set(m.sender);
-      react(ednut, m, "🔎");
+      react(ednut, m, "⏳");
 
       try {
         const cleanUrl = cleanYoutubeUrl(link);
@@ -637,7 +712,7 @@ module.exports = [
 
       if (lock.has(m.sender)) return reply("⏳ You have an active download. Please wait.");
       lock.set(m.sender);
-      react(ednut, m, "🔎");
+      react(ednut, m, "⏳");
 
       try {
         const cleanUrl = cleanYoutubeUrl(link);
@@ -675,7 +750,7 @@ module.exports = [
 
       if (lock.has(m.sender)) return reply("⏳ You have an active download. Please wait.");
       lock.set(m.sender);
-      react(ednut, m, "🔎");
+      react(ednut, m, "⏳");
 
       try {
         // search (cached for 5 minutes)
