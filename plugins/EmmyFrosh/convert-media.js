@@ -1,164 +1,260 @@
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+const { execFile } = require("child_process");
+const { promisify } = require("util");
+
+const run = promisify(execFile);
+// use the first ffmpeg binary that actually exists
+function findFfmpeg() {
+  for (const load of [() => require("@ffmpeg-installer/ffmpeg").path, () => require("ffmpeg-static")]) {
+    try {
+      const file = load();
+      if (file && fs.existsSync(file)) return file;
+    } catch {}
+  }
+  return "ffmpeg"; // system install
+}
+const FFMPEG = findFfmpeg();
+const SECONDS = 30; // sound sticker length
+
+// Returns the replied (or current) media if its type matches
+function getMedia(m, type) {
+  const target = m.quoted || m;
+  const msg = target.msg || target;
+  if (msg.viewOnce || target.viewOnce) return null; // leave view-once media alone
+  const mtype = target.mtype || "";
+  const mime = msg.mimetype || target.mimetype || "";
+  return mtype !== "stickerMessage" && mime.startsWith(`${type}/`) ? target : null;
+}
+
+function buildExif(pack = "Emmyfrosh", author = "") {
+  const json = Buffer.from(JSON.stringify({
+    "sticker-pack-id": "",
+    "sticker-pack-name": pack,
+    "sticker-pack-publisher": author,
+    emojis: ["✨"],
+  }));
+  const header = Buffer.from([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x41, 0x57, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00]);
+  header.writeUInt32LE(json.length, 14);
+  return Buffer.concat([header, json]);
+}
+
+async function brand(webp, pack, author) {
+  try {
+    const { Image } = require("node-webpmux");
+    const img = new Image();
+    await img.load(webp);
+    img.exif = buildExif(pack, author);
+    return await img.save(null);
+  } catch {
+    return webp;
+  }
+}
+
+// ---- sound sticker (one message) ----
+// Wire format adapted from github.com/hhellll/wa-sound-sticker (MIT, (c) hhelll),
+// first published by github.com/LucasInstra/passticker
+const WRAP = Symbol("soundStickerWrap");
+let patched = false;
+
+function patchProto(proto) {
+  if (patched) return;
+  patched = true;
+  const { Message } = proto;
+  const { StickerMessage, AudioMessage, FutureProofMessage } = Message;
+
+  const encodeMessage = Message.encode;
+  Message.encode = function (m, w) {
+    w = encodeMessage.call(this, m, w);
+    if (m && m[WRAP]) {
+      w.uint32(134 * 8 + 2).fork();
+      FutureProofMessage.encode({ message: m[WRAP] }, w);
+      w.ldelim();
+    }
+    return w;
+  };
+
+  const encodeSticker = StickerMessage.encode;
+  StickerMessage.encode = function (m, w) {
+    w = encodeSticker.call(this, m, w);
+    if (m && m.audioMessage != null) {
+      w.uint32(24 * 8).uint32(0);
+      w.uint32(25 * 8 + 2).uint32(0);
+      w.uint32(26 * 8 + 2).fork();
+      AudioMessage.encode(m.audioMessage, w);
+      w.ldelim();
+    }
+    return w;
+  };
+}
+
+// size of the webp before its EXIF chunk
+function lengthBeforeExif(buf) {
+  let p = 12;
+  while (p + 8 <= buf.length) {
+    if (buf.toString("latin1", p, p + 4) === "EXIF") return p;
+    const n = buf.readUInt32LE(p + 4);
+    p += 8 + n + (n & 1);
+  }
+  return buf.length;
+}
+
+async function sendSoundSticker(sock, jid, webp, audio, seconds, quoted) {
+  const { proto, prepareWAMessageMedia, generateWAMessageFromContent } = require("@whiskeysockets/baileys");
+  patchProto(proto);
+  const opts = { upload: sock.waUploadToServer };
+  const sticker = await prepareWAMessageMedia({ sticker: webp }, opts);
+  const sound = await prepareWAMessageMedia({ audio, mimetype: "audio/ogg; codecs=opus", seconds }, opts);
+  delete sound.audioMessage.ptt;
+
+  Object.assign(sticker.stickerMessage, {
+    audioMessage: sound.audioMessage,
+    isAnimated: webp.subarray(0, 64).includes("ANIM"),
+    firstFrameLength: lengthBeforeExif(webp),
+    stickerSentTs: Date.now(),
+    isLottie: false,
+  });
+  const msg = generateWAMessageFromContent(jid, sticker, { userJid: sock.user.id, quoted: quoted?.key ? quoted : undefined });
+
+  // wrap in the field 134 envelope
+  const view = Object.create(proto.Message.prototype);
+  view.stickerMessage = msg.message.stickerMessage;
+  const outer = Object.create(view);
+  outer[WRAP] = msg.message;
+  await sock.relayMessage(jid, outer, { messageId: msg.key.id });
+}
+
+// ---- reading sound from incoming stickers ----
+const sounds = new Map(); // sticker hash -> audioMessage
+const soundKey = (node) => Buffer.from(node?.fileSha256 || []).toString("base64");
+
+// returns the bytes of one protobuf field as a decoded message
+function readField(Reader, bytes, field, type) {
+  const r = Reader.create(bytes);
+  while (r.pos < r.len) {
+    const tag = r.uint32();
+    if (tag >>> 3 === field && (tag & 7) === 2) return type.decode(r, r.uint32());
+    r.skipType(tag & 7);
+  }
+}
+
+function patchDecoder() {
+  const { proto } = require("@whiskeysockets/baileys");
+  const { Message } = proto;
+  const { StickerMessage, AudioMessage, FutureProofMessage } = Message;
+  if (StickerMessage.soundPatched) return;
+  StickerMessage.soundPatched = true;
+
+  const wrap = (Type, after) => {
+    const original = Type.decode;
+    Type.decode = function (input, length, ...rest) {
+      const Reader = require("protobufjs/minimal").Reader;
+      const reader = input instanceof Reader ? input : Reader.create(input);
+      const start = reader.pos;
+      const msg = original.call(this, reader, length, ...rest);
+      try { after(Reader, reader.buf.subarray(start, reader.pos), msg); } catch {}
+      return msg;
+    };
+  };
+
+  wrap(StickerMessage, (Reader, bytes, msg) => {
+    const audio = readField(Reader, bytes, 26, AudioMessage);
+    if (!audio) return;
+    msg.audioMessage = audio;
+    sounds.set(soundKey(msg), audio);
+    if (sounds.size > 200) sounds.delete(sounds.keys().next().value);
+  });
+
+  wrap(Message, (Reader, bytes, msg) => {
+    if (msg.stickerMessage) return;
+    const inner = readField(Reader, bytes, 134, FutureProofMessage);
+    if (inner?.message?.stickerMessage) msg.stickerMessage = inner.message.stickerMessage;
+  });
+}
+
+try { patchDecoder(); } catch (e) { console.log("[SOUND STICKER] decoder patch failed:", e.message); }
+
+async function fail(name, e, reply) {
+  console.log(`[${name} ERROR]`, e);
+  await reply(`❌ ${name} failed: ${e.message}`);
+}
+
 module.exports = [
+  {
+    command: ["audiosticker"],
+    alias: ["sta"],
+    description: "Video to sound sticker",
+    category: "Tools",
+    filename: __filename,
+    async execute(m, { ednut, reply }) {
+      try {
+      const media = getMedia(m, "video");
+      if (!media) return reply("Send or reply to a video with .audiosticker");
+
+      const base = path.join(os.tmpdir(), `st_${crypto.randomBytes(8).toString("hex")}`);
+      const [input, webpPath, audioPath] = [`${base}.mp4`, `${base}.webp`, `${base}.ogg`];
+      try {
+        await fs.promises.writeFile(input, await media.download());
+        // try best quality first, compress harder if the file is too big
+        for (const [fps, quality] of [[10, 40], [8, 20], [6, 10], [4, 5], [3, 1]]) {
+          await run(FFMPEG, ["-y", "-i", input, "-t", String(SECONDS), "-vf",
+            `fps=${fps},scale=512:512:force_original_aspect_ratio=increase,crop=512:512,format=rgba`,
+            "-loop", "0", "-an", "-c:v", "libwebp", "-q:v", String(quality), webpPath], { timeout: 120000 });
+          if ((await fs.promises.stat(webpPath)).size <= 900 * 1024) break;
+        }
+        const webp = await brand(await fs.promises.readFile(webpPath));
+
+        let audio = null;
+        try {
+          await run(FFMPEG, ["-y", "-i", input, "-t", String(SECONDS), "-vn", "-c:a", "libopus", "-b:a", "64k", "-ar", "48000", "-ac", "1", audioPath], { timeout: 30000 });
+          audio = await fs.promises.readFile(audioPath);
+        } catch (e) {
+          console.log("[AUDIOSTICKER] no audio track:", e.message);
+        }
+
+        if (audio) await sendSoundSticker(ednut, m.chat, webp, audio, Math.min(SECONDS, Math.ceil(audio.length / 8000)), m);
+        else await ednut.sendMessage(m.chat, { sticker: webp }, { quoted: m });
+      } finally {
+        for (const file of [input, webpPath, audioPath]) fs.promises.unlink(file).catch(() => {});
+      }
+      } catch (e) {
+        await fail("audiosticker", e, reply);
+      }
+    },
+  },
   {
     command: ["take"],
     alias: ["steal", "stickersteal", "stickertake", "wm"],
-    description: "Steal a sticker with custom pack and author",
+    description: "Rename a sticker's pack and author, keeping its sound",
     category: "Converter",
     ban: true,
     gcban: true,
-    execute: async (m, { ednut, args, quoted, mime, fs, isOwner, reply, prefix, command }) => {
+    async execute(m, { ednut, args, quoted, isOwner, reply }) {
       try {
         if (!isOwner) return reply("❌ Only the bot owner can use this command.");
-        if (!quoted) return reply("Reply to a sticker");
-        if (!/webp/.test(mime)) return reply("Reply to a sticker only");
+        const raw = m.message?.extendedTextMessage?.contextInfo?.quotedMessage?.stickerMessage;
+        const node = raw || (quoted?.mtype === "stickerMessage" ? quoted.msg || quoted : null);
+        if (!node?.mediaKey) return reply("Reply to a sticker");
 
-        const getRandom = (ext) => `${Math.floor(Math.random() * 10000)}${ext}`;
+        const [pack, author] = args.join(" ").split("|").map((v) => v.trim());
+        const { downloadContentFromMessage } = require("@whiskeysockets/baileys");
+        const download = async (item, type) => {
+          const chunks = [];
+          for await (const chunk of await downloadContentFromMessage(item, type)) chunks.push(chunk);
+          return Buffer.concat(chunks);
+        };
 
-        // ✅ .take alone -> pack "EMMYFROSH", no author
-        // ✅ .take emmy -> pack "emmy", no author (nothing extra appended)
-        // ✅ .take Pack|Author -> pack "Pack", author "Author"
-        const rawInput = args.join(" ").trim();
-
-        let satu, dua;
-        if (!rawInput) {
-          satu = "𝛯⁠𝛭⁠𝛭⁠𝑌⁠𝐹⁠𝑅⁠𝛩⁠𝑆⁠𝛨 💔";
-          dua  = "";
+        const webp = await brand(await download(node, "sticker"), pack || "Emmyfrosh", author || "");
+        const sound = node.audioMessage || sounds.get(soundKey(node));
+        if (sound) {
+          await sendSoundSticker(ednut, m.chat, webp, await download(sound, "audio"), sound.seconds || 1, m);
         } else {
-          let ahuh = rawInput.split("|");
-          satu = ahuh[0]?.trim() || "EMMYFROSH";
-          dua  = typeof ahuh[1] !== "undefined" ? ahuh[1].trim() : "";
+          await ednut.sendMessage(m.chat, { sticker: webp }, { quoted: m });
         }
-
-        const { Sticker, StickerTypes } = require("wa-sticker-formatter");
-
-        let media = await ednut.downloadAndSaveMediaMessage(quoted);
-        let sticker = new Sticker(media, {
-          pack: satu,
-          author: dua,
-          type: StickerTypes.FULL,
-          categories: ["🤩", "🎉"],
-          id: "12345",
-          quality: 70,
-          background: "#FFFFFF00",
-        });
-
-        let outFile = getRandom(".webp");
-        let file = await sticker.toFile(outFile);
-        let buffer = fs.readFileSync(file);
-        await ednut.sendMessage(m.chat, { sticker: buffer }, { quoted: m });
-        fs.unlinkSync(outFile);
-        fs.unlinkSync(media);
-      } catch (err) {
-        global.log("ERROR", `Take command failed: ${err.message || err}`);
-        reply("Failed to steal sticker.");
-      }
-    },
-  },
-
-  {
-    command: ["toimg"],
-    alias: ["toimage"],
-    description: "Convert sticker to image",
-    category: "Converter",
-    ban: true,
-    gcban: true,
-    execute: async (m, { ednut, quoted, mime, fs, exec, reply }) => {
-      try {
-        if (!quoted) return reply("Reply to a sticker");
-        if (!/webp/.test(mime)) return reply("Reply to a sticker");
-
-        let media = await ednut.downloadAndSaveMediaMessage(quoted);
-        let output = "converted.png";
-        exec(`ffmpeg -i ${media} ${output}`, (err) => {
-          fs.unlinkSync(media);
-          if (err) {
-            global.log("ERROR", `toimg ffmpeg error: ${err.message || err}`);
-            return reply("Conversion failed.");
-          }
-          let buffer = fs.readFileSync(output);
-          ednut.sendMessage(m.chat, { image: buffer }, { quoted: m });
-          fs.unlinkSync(output);
-        });
-      } catch (err) {
-        global.log("ERROR", `toimg command failed: ${err.message || err}`);
-        reply("Failed to convert sticker.");
-      }
-    },
-  },
-
-  {
-    command: ["sticker"],
-    alias: ["stik", "s"],
-    description: "Create a sticker from image or video",
-    category: "Converter",
-    ban: true,
-    gcban: true,
-    async execute(m, { ednut, args, quoted, mime, fs, isOwner, reply }) {
-      try {
-        if (!isOwner) return reply("❌ Only the bot owner can use this command.");
-        if (!quoted) return reply("Reply to an image or video");
-        if (!/image|video/.test(mime)) return reply("Reply to an image or video");
-
-        const isVideo = /video/.test(mime);
-
-        const getRandom = (ext) => `${Math.floor(Math.random() * 10000)}${ext}`;
-
-        // ✅ Same logic as .take — no author auto-appended unless given
-        const rawInput = args.join(" ").trim();
-        let satu, dua;
-        if (!rawInput) {
-          satu = "𝛯⁠𝛭⁠𝛭⁠𝑌⁠𝐹⁠𝑅⁠𝛩⁠𝑆⁠𝛨 💔";
-          dua  = "";
-        } else {
-          let ahuh = rawInput.split("|");
-          satu = ahuh[0]?.trim() || "EMMYFROSH";
-          dua  = typeof ahuh[1] !== "undefined" ? ahuh[1].trim() : "";
-        }
-
-        const { Sticker, StickerTypes } = require("wa-sticker-formatter");
-
-        let media = await ednut.downloadAndSaveMediaMessage(quoted);
-
-        // ✅ Trim long videos automatically (WhatsApp animated stickers
-        // only support short clips, roughly up to ~10s)
-        if (isVideo) {
-          try {
-            const { execSync } = require("child_process");
-            const durationOutput = execSync(
-              `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${media}"`
-            ).toString().trim();
-            const duration = parseFloat(durationOutput) || 0;
-
-            if (duration > 10) {
-              const trimmedPath = media.replace(/(\.\w+)$/, "_trimmed$1");
-              execSync(`ffmpeg -y -i "${media}" -t 10 -c copy "${trimmedPath}"`);
-              fs.unlinkSync(media);
-              media = trimmedPath;
-            }
-          } catch (probeErr) {
-            global.log("ERROR", `Video duration check failed: ${probeErr.message || probeErr}`);
-          }
-        }
-
-        let sticker = new Sticker(media, {
-          pack: satu,
-          author: dua,
-          type: StickerTypes.FULL,
-          categories: ["🤩", "🎉"],
-          id: "12345",
-          quality: 70,
-          background: "#FFFFFF00",
-        });
-
-        let outFile = getRandom(".webp");
-        let file = await sticker.toFile(outFile);
-        let buffer = fs.readFileSync(file);
-        await ednut.sendMessage(m.chat, { sticker: buffer }, { quoted: m });
-        fs.unlinkSync(outFile);
-        if (fs.existsSync(media)) fs.unlinkSync(media);
-      } catch (err) {
-        global.log("ERROR", `Sticker command failed: ${err.message || err}`);
-        reply("Failed to create sticker. Make sure ffmpeg is installed and the video isn't too long.");
+      } catch (e) {
+        await fail("take", e, reply);
       }
     },
   },
