@@ -5,16 +5,17 @@
 // Those hobby APIs go down, get rate-limited or change format constantly.
 //
 // FIX: all commands now go through ONE helper (askAI) that tries, in order:
-//   1) Groq official API   -> needs GROQ_API_KEY in .env (free at https://console.groq.com/keys)
+//   1) Groq official API   -> needs GROQ_API_KEY in lib/emmykey.js (free at https://console.groq.com/keys)
 //   2) Pollinations text   -> free, no key needed (used automatically as a fallback)
 // If everything fails you get the REAL reason in the reply + console, not a blank error.
 
 const axios = require("axios");
+const emmykey = require("../../lib/emmykey"); // lib/emmykey.js
 
 const TIMEOUT_MS = 30000;
 
-const GROQ_KEY = () => (process.env.GROQ_API_KEY || "").trim();
-const POLL_KEY = () => (process.env.POLLINATIONS_API_KEY || "").trim();
+const GROQ_KEY = () => (emmykey.GROQ_API_KEY || "").trim();
+const POLL_KEY = () => (emmykey.POLLINATIONS_API_KEY || "").trim();
 
 // ---------- low-level helpers ----------
 async function httpJson(url, opts = {}) {
@@ -184,9 +185,9 @@ const stripThink = t => String(t).replace(/<think>[\s\S]*?<\/think>/gi, "").trim
 function failMessage(e, label) {
   console.error(`[${label}] all providers failed:`, e.message);
   return (
-    `🔴 ${label} couldn't respond right now.\n\n🛠 Reason: ${String(e.message).slice(0, 600)}` +
+    `� ${label} couldn't respond right now.\n\n� Reason: ${String(e.message).slice(0, 600)}` +
     (e.noGroqKey
-      ? "\n\n💡 Owner: add a free `GROQ_API_KEY` to your .env (console.groq.com/keys) for stable AI replies."
+      ? "\n\n� Owner: add a free `GROQ_API_KEY` to lib/emmykey.js (console.groq.com/keys) for stable AI replies."
       : "")
   );
 }
@@ -211,7 +212,7 @@ module.exports = [
           system: DEFAULT_SYSTEM,
           groqModels: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
         });
-        await reply(`🤖 *AI Response:*\n\n${answer}`);
+        await reply(`� *AI Response:*\n\n${answer}`);
       } catch (e) {
         reply(failMessage(e, "AI"));
       }
@@ -225,7 +226,7 @@ module.exports = [
     category: "Ai",
     async execute(m, { args, q, prefix, command, reply }) {
       const query = q?.trim() || args.join(" ").trim();
-      if (!query) return reply(`🦙 Please ask something like \`${prefix || "."}${command || "meta"} what is consciousness?\``);
+      if (!query) return reply(`� Please ask something like \`${prefix || "."}${command || "meta"} what is consciousness?\``);
       try {
         const answer = await askAI(query, {
           system: DEFAULT_SYSTEM,
@@ -235,7 +236,7 @@ module.exports = [
             "llama-3.1-8b-instant",
           ],
         });
-        await reply(`🦙 *Meta LLaMA says:*\n\n${answer}\n\n— *EmmyFrosh-AI*`);
+        await reply(`� *Meta LLaMA says:*\n\n${answer}\n\n— *EmmyFrosh-AI*`);
       } catch (e) {
         reply(failMessage(e, "Meta LLaMA"));
       }
@@ -277,7 +278,7 @@ module.exports = [
     async execute(m, { args, q, prefix, command, reply }) {
       const question = q?.trim() || args.join(" ").trim();
       if (!question) {
-        return reply(`🔴 Please provide a prompt!\n\nExample:\n${(prefix || ".") + (command || "grok")} how are you?`);
+        return reply(`� Please provide a prompt!\n\nExample:\n${(prefix || ".") + (command || "grok")} how are you?`);
       }
       try {
         const answer = await askAI(question, {
@@ -301,7 +302,7 @@ module.exports = [
     async execute(m, { args, q, text, prefix, command, reply }) {
       const query = (q || text || args.join(" ") || "").trim();
       if (!query) {
-        return reply(`🔴 Please provide a query!\n\nExample: ${(prefix || ".") + (command || "blackbox")} write a js function to reverse a string`);
+        return reply(`� Please provide a query!\n\nExample: ${(prefix || ".") + (command || "blackbox")} write a js function to reverse a string`);
       }
       try {
         await reply("⏳ Asking Blackbox AI...");
@@ -328,7 +329,7 @@ module.exports = [
     filename: __filename,
     async execute(m, { args, q, text, prefix, command, reply }) {
       const query = (q || text || args.join(" ") || "").trim();
-      if (!query) return reply(`📝 Please provide a query for Groq AI.\n\nExample: ${(prefix || ".") + (command || "groq")} explain black holes`);
+      if (!query) return reply(`� Please provide a query for Groq AI.\n\nExample: ${(prefix || ".") + (command || "groq")} explain black holes`);
       try {
         const answer = await askAI(query, {
           system: DEFAULT_SYSTEM,
@@ -351,7 +352,7 @@ module.exports = [
     filename: __filename,
     async execute(m, { args, q, text, prefix, command, reply }) {
       const query = (q || text || args.join(" ") || "").trim();
-      if (!query) return reply(`📝 Please provide a query for Deepseek R1.\n\nExample: ${(prefix || ".") + (command || "deepseek")} solve 2x + 5 = 17`);
+      if (!query) return reply(`� Please provide a query for Deepseek R1.\n\nExample: ${(prefix || ".") + (command || "deepseek")} solve 2x + 5 = 17`);
       try {
         const answer = stripThink(
           await askAI(query, {
@@ -364,7 +365,7 @@ module.exports = [
             ],
           })
         );
-        await reply(`🐋 *Deepseek R1:*\n\n${answer}${_lastModel ? `\n\n_⚡ ${_lastModel}_` : ""}`);
+        await reply(`� *Deepseek R1:*\n\n${answer}${_lastModel ? `\n\n_⚡ ${_lastModel}_` : ""}`);
       } catch (e) {
         reply(failMessage(e, "Deepseek R1"));
       }
