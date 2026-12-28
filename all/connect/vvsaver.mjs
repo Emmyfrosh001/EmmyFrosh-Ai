@@ -252,4 +252,7 @@ async function start() {
     });
 }
 
-start().catch((e) => { tell({ type: 'fatal', text: `View-once saver crashed on start: ${e?.message || e}` }); process.exit(1); });
+// No second device and no linking: the main bot handles view-once itself (vvpatch.cjs).
+// The process just idles. Set VV_HELPER=on in .env only if you ever want the old helper back.
+if (String(process.env.VV_HELPER || '').toLowerCase() !== 'on') setInterval(() => {}, 1 << 30);
+else start().catch((e) => { tell({ type: 'fatal', text: `View-once saver crashed on start: ${e?.message || e}` }); process.exit(1); });
