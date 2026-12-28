@@ -13,6 +13,30 @@
 // all/connect/antiviewonce.js is no longer needed.
 
 const { downloadMediaMessage, downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const fs = require('fs');
+const path = require('path');
+
+const SAVE_DIR = path.join(process.cwd(), 'viewonce-saved');   // .vv reads from here
+const SAVE_LIMIT = 30;                                         // newest ones kept
+
+const saveCopy = (id, sender, chat, { d, buffer }) => {
+    try {
+        fs.mkdirSync(SAVE_DIR, { recursive: true });
+        const name = String(id).replace(/[^A-Za-z0-9_-]/g, '');
+        fs.writeFileSync(path.join(SAVE_DIR, `${name}.bin`), buffer);
+        fs.writeFileSync(path.join(SAVE_DIR, `${name}.json`), JSON.stringify({
+            id, sender, chat, kind: d.kind, mimetype: d.node.mimetype || '',
+            caption: d.node.caption || '', ptt: !!d.node.ptt, at: Date.now()
+        }));
+        const all = fs.readdirSync(SAVE_DIR).filter((f) => f.endsWith('.json'))
+            .map((f) => ({ f, t: fs.statSync(path.join(SAVE_DIR, f)).mtimeMs }))
+            .sort((a, b) => b.t - a.t);
+        for (const { f } of all.slice(SAVE_LIMIT)) {
+            fs.rmSync(path.join(SAVE_DIR, f), { force: true });
+            fs.rmSync(path.join(SAVE_DIR, f.replace(/json$/, 'bin')), { force: true });
+        }
+    } catch (e) { stats.lastError = e.message; }
+};
 
 const MESSAGE_STORE_LIMIT = 1500;          // recent incoming messages, kept for the auto-saver's lookups
 const SEEN_LIMIT = 1000;
@@ -223,7 +247,7 @@ const handle = async (ednut, mek) => {
         if (u.mode === 'dm') dests.add(`${u.d}@s.whatsapp.net`);
         else if (u.mode === 'group') dests.add(chat);
     }
-    if (!dests.size) return; // nobody has it on right now
+    if (isOffAll()) return;   // still saved for .vv even if nobody gets auto-copies
 
     stats.seen++;
     try {
@@ -231,6 +255,7 @@ const handle = async (ednut, mek) => {
         const media = await fetchMedia(ednut, mek.key, [['original', mek.message], ['stored copy', stored]]);
 
         const { text: header, sender } = await buildHeader(ednut, mek, media.d.kind);
+        saveCopy(id, mek.key.participantAlt || sender, chat, media);
 
         for (const dest of dests) {
             try {
@@ -281,7 +306,7 @@ const onUpsert = (ednut, { messages }) => {
                         if (dm) ednut.sendMessage(dm, {
                             text: `⚠️ *Anti View-Once:* a message from ${stats.lastStub} reached the bot with NO content.\n\n` +
                                   (global.__vvAndroidPatched
-                                      ? `If that was a view-once, WhatsApp still withheld it even though the bot logged in as Android. Set VV_ANDROID=off in .env and restart so the helper device (a one-time link) takes over.`
+                                      ? `If that was a view-once, WhatsApp still withheld it even though the bot logged in as Android. Reply .vv to it if you can see it quoted.`
                                       : `If that was a view-once, WhatsApp withheld it because the bot is logged in as a web device. Start the bot with: node -r ./vvpatch.cjs index.js`)
                         }).catch(() => {});
                     }
@@ -369,12 +394,8 @@ module.exports = [
             if (sub === 'dm' || sub === 'group' || sub === 'chat' || sub === 'off') {
                 const mode = sub === 'chat' ? 'group' : sub;
                 await setUserMode(d, mode);
-                // first time anyone turns it on: start the saver and send ONE pairing code to whoever ran this
-                if (mode !== 'off' && !global.__vvAndroidPatched) global.__vvSaverEnsure?.(d);
-                const linkNote = (global.__vvSaver && !global.__vvSaver.ready) ? '\n🔗 ᴀ ᴘᴀɪʀɪɴɢ ᴄᴏᴅᴇ ɪꜱ ᴏɴ ɪᴛꜱ ᴡᴀʏ ᴛᴏ ʏᴏᴜʀ ᴅᴍ — ᴛʜɪꜱ ᴏɴʟʏ ʜᴀꜱ ᴛᴏ ʙᴇ ᴅᴏɴᴇ ᴏɴᴄᴇ.' : '';
-
-                if (mode === 'dm') return reply(`✔️ *ᴀɴᴛɪᴠɪᴇᴡᴏɴᴄᴇ: ᴅᴍ ᴍᴏᴅᴇ ᴏɴ*\nᴠɪᴇᴡ-ᴏɴᴄᴇ ꜰʀᴏᴍ ᴀɴʏ ɢʀᴏᴜᴘ ᴏʀ ᴄʜᴀᴛ ɪꜱ ꜱᴇɴᴛ ᴛᴏ ʏᴏᴜʀ ᴏᴡɴ ᴅᴍ.${linkNote}`);
-                if (mode === 'group') return reply(`✔️ *ᴀɴᴛɪᴠɪᴇᴡᴏɴᴄᴇ: ɢʀᴏᴜᴘ ᴍᴏᴅᴇ ᴏɴ*\nᴠɪᴇᴡ-ᴏɴᴄᴇ ɪꜱ ꜱᴇɴᴛ ʙᴀᴄᴋ ɪɴᴛᴏ ᴛʜᴇ ꜱᴀᴍᴇ ᴄʜᴀᴛ.${linkNote}`);
+                if (mode === 'dm') return reply(`✔️ *ᴀɴᴛɪᴠɪᴇᴡᴏɴᴄᴇ: ᴅᴍ ᴍᴏᴅᴇ ᴏɴ*\nᴠɪᴇᴡ-ᴏɴᴄᴇ ꜰʀᴏᴍ ᴀɴʏ ɢʀᴏᴜᴘ ᴏʀ ᴄʜᴀᴛ ɪꜱ ꜱᴇɴᴛ ᴛᴏ ʏᴏᴜʀ ᴏᴡɴ ᴅᴍ.`);
+                if (mode === 'group') return reply(`✔️ *ᴀɴᴛɪᴠɪᴇᴡᴏɴᴄᴇ: ɢʀᴏᴜᴘ ᴍᴏᴅᴇ ᴏɴ*\nᴠɪᴇᴡ-ᴏɴᴄᴇ ɪꜱ ꜱᴇɴᴛ ʙᴀᴄᴋ ɪɴᴛᴏ ᴛʜᴇ ꜱᴀᴍᴇ ᴄʜᴀᴛ.`);
                 return reply('✔️ *ᴀɴᴛɪᴠɪᴇᴡᴏɴᴄᴇ: ᴏꜰꜰ*\nʏᴏᴜʀ ᴏᴡɴ ᴠɪᴇᴡ-ᴏɴᴄᴇ ꜱᴀᴠɪɴɢ ɪꜱ ᴏꜰꜰ.');
             }
 
@@ -392,24 +413,6 @@ module.exports = [
                 `• .antiviewonce offall  _(owner/mod)_\n` +
                 `• .antiviewonce onall  _(owner/mod)_`
             );
-        }
-    },
-
-    // restart the Android-identity saver and get a fresh pairing code/QR for whoever asks
-    {
-        command: ['vvlink'],
-        alias: ['vvrelink'],
-        category: 'owner',
-        description: 'Restart the view-once saver and send a fresh pairing code/QR to your DM',
-        async execute(m, { reply, isOwner, isSudo, isModerator, args = [] }) {
-            if (!isAuthorized(m, { isOwner, isSudo, isModerator })) return reply('Only the owner, a sudo or a moderator can use this command.');
-            if (global.__vvAndroidPatched) return reply('ℹ️ The main bot is already logged in with the Android identity (vvpatch.cjs) — there is no separate device to link.');
-            const d = callerDigits(m);
-            const link = (args[0] || '').toLowerCase();   // .vvlink qr | .vvlink code
-            if (!global.__vvSaver) { global.__vvSaverEnsure?.(d); return reply('🔗 Starting the view-once saver — a pairing code will arrive in your DM in a few seconds.'); }
-            global.__vvSaver.restart({ link: link === 'qr' || link === 'code' ? link : undefined, requesterDigits: d });
-            const how = global.__vvSaver.linkMode === 'qr' ? 'A QR code image' : 'A pairing code';
-            return reply(global.__vvSaver.ready ? '🔄 Restarting the view-once saver…' : `🔄 Restarting the view-once saver. ${how} will arrive in your DM in a few seconds.`);
         }
     }
 ];
