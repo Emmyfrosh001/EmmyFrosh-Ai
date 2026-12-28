@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 
 // all built-in fonts live in fonts.js
-const FONT_LIST = require("../../fonts");
+const FONT_LIST = require("../../lib/fonts");
 
 // ================= MENU STORAGE =================
 const menuFile = path.join(__dirname, "menu.json");
