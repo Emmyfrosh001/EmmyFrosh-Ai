@@ -6,7 +6,7 @@
 //
 //   .antiviewonce dm     -> send to the OWNER's DM (default)
 //   .antiviewonce group  -> send back into the same chat it came from
-//   .antiviewonce off    -> do nothing
+//   .antiviewonce off    -> send nothing (still saved so .vv works)
 //   .antiviewonce debug  -> counters + last error
 //
 // Install: put this at plugins/EmmyFrosh/antiviewonce.js (replace the old one).
@@ -247,7 +247,7 @@ const handle = async (ednut, mek) => {
         if (u.mode === 'dm') dests.add(`${u.d}@s.whatsapp.net`);
         else if (u.mode === 'group') dests.add(chat);
     }
-    if (isOffAll()) return;   // still saved for .vv even if nobody gets auto-copies
+    // no early return when off: the copy is always saved for .vv, off only stops the auto-sending
 
     stats.seen++;
     try {
@@ -270,7 +270,7 @@ const handle = async (ednut, mek) => {
         stats.failed++;
         stats.lastError = e?.message || String(e);
         console.log('[ANTIVV] failed:', stats.lastError, e?.notes || '');
-        const dm = ownerDmJid(ednut);
+        const dm = dests.size ? ownerDmJid(ednut) : null;   // stay quiet when antiviewonce is off
         if (dm) {
             await ednut.sendMessage(dm, {
                 text: `⚠️ *Anti View-Once:* could not save a view-once from ${isGroup ? 'group ' + digits(chat) : 'DM ' + digits(chat)}\n` +
@@ -300,7 +300,7 @@ const onUpsert = (ednut, { messages }) => {
                         Promise.resolve(ednut.requestPlaceholderResend(mek.key)).catch(() => {});
                     }
                     const now = Date.now();
-                    if (now - (global.__antivvStubNote || 0) > 20000) {   // at most one notice per 20s
+                    if (activeUsers().length && now - (global.__antivvStubNote || 0) > 20000) {   // at most one notice per 20s
                         global.__antivvStubNote = now;
                         const dm = ownerDmJid(ednut);
                         if (dm) ednut.sendMessage(dm, {
