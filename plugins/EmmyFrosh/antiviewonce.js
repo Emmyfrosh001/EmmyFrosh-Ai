@@ -235,7 +235,6 @@ const handle = async (ednut, mek) => {
     seen.add(id);
     if (seen.size > SEEN_LIMIT) seen.delete(seen.values().next().value);
 
-    if (mek.key.fromMe) return;                          // never react to our own sends
     if (mek.key.remoteJid === 'status@broadcast') return;
 
     const chat = mek.key.remoteJid;
@@ -243,7 +242,7 @@ const handle = async (ednut, mek) => {
 
     // build the set of destinations from everyone currently ON (each owner/sudo/mod has their own mode)
     const dests = new Set();
-    for (const u of activeUsers()) {
+    for (const u of mek.key.fromMe ? [] : activeUsers()) {   // your own: saved for .vv, never auto-sent
         if (u.mode === 'dm') dests.add(`${u.d}@s.whatsapp.net`);
         else if (u.mode === 'group') dests.add(chat);
     }
@@ -255,7 +254,7 @@ const handle = async (ednut, mek) => {
         const media = await fetchMedia(ednut, mek.key, [['original', mek.message], ['stored copy', stored]]);
 
         const { text: header, sender } = await buildHeader(ednut, mek, media.d.kind);
-        saveCopy(id, mek.key.participantAlt || sender, chat, media);
+        saveCopy(id, mek.key.fromMe ? (ednut.user?.id || ownerDigits()) : (mek.key.participantAlt || sender), chat, media);
 
         for (const dest of dests) {
             try {
