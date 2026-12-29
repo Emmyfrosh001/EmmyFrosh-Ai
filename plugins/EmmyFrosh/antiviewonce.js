@@ -6,7 +6,7 @@
 //
 //   .antiviewonce dm     -> send to the OWNER's DM (default)
 //   .antiviewonce group  -> send back into the same chat it came from
-//   .antiviewonce off    -> send nothing (still saved so .vv works)
+//   .antiviewonce off    -> do nothing
 //   .antiviewonce debug  -> counters + last error
 //
 // Install: put this at plugins/EmmyFrosh/antiviewonce.js (replace the old one).
@@ -235,6 +235,7 @@ const handle = async (ednut, mek) => {
     seen.add(id);
     if (seen.size > SEEN_LIMIT) seen.delete(seen.values().next().value);
 
+    if (mek.key.fromMe) return;                          // never react to our own sends
     if (mek.key.remoteJid === 'status@broadcast') return;
 
     const chat = mek.key.remoteJid;
@@ -242,11 +243,11 @@ const handle = async (ednut, mek) => {
 
     // build the set of destinations from everyone currently ON (each owner/sudo/mod has their own mode)
     const dests = new Set();
-    for (const u of mek.key.fromMe ? [] : activeUsers()) {   // your own: saved for .vv, never auto-sent
+    for (const u of activeUsers()) {
         if (u.mode === 'dm') dests.add(`${u.d}@s.whatsapp.net`);
         else if (u.mode === 'group') dests.add(chat);
     }
-    // no early return when off: the copy is always saved for .vv, off only stops the auto-sending
+    if (isOffAll()) return;   // still saved for .vv even if nobody gets auto-copies
 
     stats.seen++;
     try {
@@ -254,7 +255,7 @@ const handle = async (ednut, mek) => {
         const media = await fetchMedia(ednut, mek.key, [['original', mek.message], ['stored copy', stored]]);
 
         const { text: header, sender } = await buildHeader(ednut, mek, media.d.kind);
-        saveCopy(id, mek.key.fromMe ? (ednut.user?.id || ownerDigits()) : (mek.key.participantAlt || sender), chat, media);
+        saveCopy(id, mek.key.participantAlt || sender, chat, media);
 
         for (const dest of dests) {
             try {
@@ -269,7 +270,7 @@ const handle = async (ednut, mek) => {
         stats.failed++;
         stats.lastError = e?.message || String(e);
         console.log('[ANTIVV] failed:', stats.lastError, e?.notes || '');
-        const dm = dests.size ? ownerDmJid(ednut) : null;   // stay quiet when antiviewonce is off
+        const dm = ownerDmJid(ednut);
         if (dm) {
             await ednut.sendMessage(dm, {
                 text: `⚠️ *Anti View-Once:* could not save a view-once from ${isGroup ? 'group ' + digits(chat) : 'DM ' + digits(chat)}\n` +
@@ -297,17 +298,6 @@ const onUpsert = (ednut, { messages }) => {
                     // (only works if this Baileys version has requestPlaceholderResend; harmless otherwise)
                     if (typeof ednut.requestPlaceholderResend === 'function' && mek.key.id) {
                         Promise.resolve(ednut.requestPlaceholderResend(mek.key)).catch(() => {});
-                    }
-                    const now = Date.now();
-                    if (activeUsers().length && now - (global.__antivvStubNote || 0) > 20000) {   // at most one notice per 20s
-                        global.__antivvStubNote = now;
-                        const dm = ownerDmJid(ednut);
-                        if (dm) ednut.sendMessage(dm, {
-                            text: `⚠️ *Anti View-Once:* a message from ${stats.lastStub} reached the bot with NO content.\n\n` +
-                                  (global.__vvAndroidPatched
-                                      ? `If that was a view-once, WhatsApp still withheld it even though the bot logged in as Android. Reply .vv to it if you can see it quoted.`
-                                      : `If that was a view-once, WhatsApp withheld it because the bot is logged in as a web device. Start the bot with: node -r ./vvpatch.cjs index.js`)
-                        }).catch(() => {});
                     }
                 }
                 continue;
