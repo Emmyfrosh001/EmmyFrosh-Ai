@@ -202,14 +202,14 @@ async function buildHeader(ednut, mek, kind) {
     const senderTag = `@${digits(mek.key.participantAlt || sender)}`;
     const place = isGroup ? (await groupName(ednut, chat)) : 'Direct Message';
     const { time, date } = stamp(mek);
-    const kindLabel = kind === 'image' ? 'Image 🖼️' : kind === 'video' ? 'Video 🎥' : 'Voice note 🎙️';
+    const kindLabel = kind === 'image' ? 'Image �' : kind === 'video' ? 'Video �' : 'Voice note �';
     const text =
         `✝️ *ᴠɪᴇᴡᴏɴᴄᴇ*\n\n` +
-        `┃ 👤 ꜱᴇɴᴅᴇʀ: ${senderTag}\n` +
-        `┃ 🗑️ ᴅᴇʟᴇᴛᴇᴅ ʙʏ: ${senderTag}\n` +
-        `┃ 🏘️ ɢʀᴏᴜᴘ ɴᴀᴍᴇ: ${place}\n` +
-        `┃ 📂 ᴛʏᴘᴇ: ${kindLabel}\n` +
-        `┃ ⏰ ${time} • 📅 ${date}\n` +
+        `┃ � ꜱᴇɴᴅᴇʀ: ${senderTag}\n` +
+        `┃ � ᴅᴇʟᴇᴛᴇᴅ ʙʏ: ${senderTag}\n` +
+        `┃ � ɢʀᴏᴜᴘ ɴᴀᴍᴇ: ${place}\n` +
+        `┃ � ᴛʏᴘᴇ: ${kindLabel}\n` +
+        `┃ ⏰ ${time} • � ${date}\n` +
         `╰━━━━━━━━━━━━━━━━━`;
     return { text, sender };
 }
@@ -279,8 +279,8 @@ const handle = async (ednut, mek) => {
         if (dm) {
             await ednut.sendMessage(dm, {
                 text: `⚠️ *Anti View-Once:* could not save a view-once from ${isGroup ? 'group ' + digits(chat) : 'DM ' + digits(chat)}\n` +
-                      `_${stats.lastError}_\n\n🔎 Details:\n${(e?.notes || []).join('\n') || '(none)'}\n\n` +
-                      `💡 If it says mediaKey NO, the bot is on a web identity (see the note in the reply).`
+                      `_${stats.lastError}_\n\n� Details:\n${(e?.notes || []).join('\n') || '(none)'}\n\n` +
+                      `� If it says mediaKey NO, the bot is on a web identity (see the note in the reply).`
             }).catch(() => {});
         }
     }
@@ -303,17 +303,6 @@ const onUpsert = (ednut, { messages }) => {
                     // (only works if this Baileys version has requestPlaceholderResend; harmless otherwise)
                     if (typeof ednut.requestPlaceholderResend === 'function' && mek.key.id) {
                         Promise.resolve(ednut.requestPlaceholderResend(mek.key)).catch(() => {});
-                    }
-                    const now = Date.now();
-                    if (now - (global.__antivvStubNote || 0) > 20000) {   // at most one notice per 20s
-                        global.__antivvStubNote = now;
-                        const dm = ownerDmJid(ednut);
-                        if (dm) ednut.sendMessage(dm, {
-                            text: `⚠️ *Anti View-Once:* a message from ${stats.lastStub} reached the bot with NO content.\n\n` +
-                                  (global.__vvAndroidPatched
-                                      ? `If that was a view-once, WhatsApp still withheld it even though the bot logged in as Android. Reply .vv to it if you can see it quoted.`
-                                      : `If that was a view-once, WhatsApp withheld it because the bot is logged in as a web device. Start the bot with: node -r ./vvpatch.cjs index.js`)
-                        }).catch(() => {});
                     }
                 }
                 continue;
@@ -407,7 +396,7 @@ module.exports = [
             const mine = getUserMode(d);
             const modeLabel = mine === 'dm' ? 'ᴅᴍ ᴍᴏᴅᴇ' : mine === 'group' ? 'ɢʀᴏᴜᴘ ᴍᴏᴅᴇ' : 'ᴏꜰꜰ';
             return reply(
-                `👁️ *ᴀɴᴛɪᴠɪᴇᴡᴏɴᴄᴇ ꜱᴇᴛᴛɪɴɢꜱ*\n\n` +
+                `� *ᴀɴᴛɪᴠɪᴇᴡᴏɴᴄᴇ ꜱᴇᴛᴛɪɴɢꜱ*\n\n` +
                 `• ᴍᴇꜱꜱᴀɢᴇ ᴍᴏᴅᴇ: ${mine === 'off' ? '❌' : '✔️'} ${modeLabel}\n` +
                 `• ꜱᴛᴀᴛᴜꜱ: ${mine === 'off' ? '❌ ᴏꜰꜰ' : '✔️ ᴏɴ'}` +
                 (isOffAll() ? ' ⚠️ (ᴏꜰꜰᴀʟʟ ɪꜱ ᴏɴ)' : '') + `\n\n` +
