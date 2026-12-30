@@ -178,8 +178,9 @@ module.exports = [
         const data = await fetchTikTok(text.trim())
         const caption = `🎵 *${data.title || "TikTok Video"}*\n\n👤 Author: ${data.author?.nickname || "Unknown"}\n\n${global.footer}`
 
-        // photo slideshow posts come back as a list of images
-        if (data.images?.length) {
+        // only photo posts get pictures; a video post is always sent as video
+        const isVideo = data.type === "video" && data.video
+        if (!isVideo && data.images?.length) {
           for (const [i, img] of data.images.entries()) {
             const url = typeof img === "string" ? img : img.url
             await sendFromUrl(ednut, m.chat, "image", url, i === 0 ? { caption } : {}, m)
