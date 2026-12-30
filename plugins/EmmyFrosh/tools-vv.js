@@ -1,13 +1,10 @@
 // plugins/EmmyFrosh/tools-vv.js
-//   .vv (reply to a view-once)  -> open it in this chat
-//   .vv                         -> list the saved view-once (sent to your DM)
-//   .vv 2                       -> send saved number 2 to your DM
+//   .vv (reply to a view-once) -> sends the pic/video/voice note in the same chat
 const { downloadMediaMessage, downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const fs = require('fs');
 const path = require('path');
 
-const SAVE_DIR = path.join(process.cwd(), 'viewonce-saved');
-const digits = (j) => String(j || '').split(':')[0].split('@')[0].replace(/\D/g, '');
+const SAVE_DIR = path.join(process.cwd(), 'viewonce-saved');   // filled by antiviewonce.js
 
 const unwrap = (message) => {
   let cur = message || {};
@@ -21,83 +18,86 @@ const unwrap = (message) => {
   return cur;
 };
 
-const savedList = () => {
-  try {
-    return fs.readdirSync(SAVE_DIR).filter((f) => f.endsWith('.json'))
-      .map((f) => JSON.parse(fs.readFileSync(path.join(SAVE_DIR, f), 'utf8')))
-      .sort((a, b) => b.at - a.at);
-  } catch { return []; }
+// what the command is replying to
+const replyInfo = (m) => {
+  const ci = m.msg?.contextInfo ||
+    Object.values(unwrap(m.message)).find((n) => n?.contextInfo?.stanzaId)?.contextInfo;
+  const id = ci?.stanzaId || m.quoted?.id;
+  if (!id) return null;
+  return { id, participant: ci?.participant || m.quoted?.sender, quoted: ci?.quotedMessage };
 };
 
-const readSaved = (item) =>
-  fs.readFileSync(path.join(SAVE_DIR, `${String(item.id).replace(/[^A-Za-z0-9_-]/g, '')}.bin`));
+// returns { kind, buffer, caption, mimetype, ptt } or null
+async function getMedia(m, ednut) {
+  const info = replyInfo(m);
+  if (!info) return null;
 
-const send = async (ednut, dest, item, buffer, quoted) => {
-  const opts = quoted ? { quoted } : {};
-  if (item.kind === 'image') await ednut.sendMessage(dest, { image: buffer, caption: item.caption }, opts);
-  else if (item.kind === 'video') await ednut.sendMessage(dest, { video: buffer, caption: item.caption }, opts);
-  else await ednut.sendMessage(dest, { audio: buffer, mimetype: item.mimetype || 'audio/ogg; codecs=opus', ptt: item.ptt }, opts);
+  // 1) copy already saved by antiviewonce
+  const name = String(info.id).replace(/[^A-Za-z0-9_-]/g, '');
+  try {
+    const item = JSON.parse(fs.readFileSync(path.join(SAVE_DIR, `${name}.json`), 'utf8'));
+    return { ...item, buffer: fs.readFileSync(path.join(SAVE_DIR, `${name}.bin`)) };
+  } catch {}
+
+  // 2) download from the replied message
+  const inner = unwrap(info.quoted);
+  const kind = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
+  const node = kind && inner[`${kind}Message`];
+
+  let buffer;
+  if (node?.mediaKey) {
+    try {
+      const key = { remoteJid: m.chat, id: info.id, participant: info.participant };
+      buffer = await downloadMediaMessage({ key, message: inner }, 'buffer', {},
+        { logger: console, reuploadRequest: (x) => ednut.updateMediaMessage(x) });
+    } catch {
+      const chunks = [];
+      for await (const c of await downloadContentFromMessage(node, kind)) chunks.push(c);
+      buffer = Buffer.concat(chunks);
+    }
+    return { kind, buffer, caption: node.caption || '', mimetype: node.mimetype, ptt: !!node.ptt };
+  }
+
+  // 3) last try: the bot's own download helper
+  if (m.quoted?.download) {
+    const mimetype = (m.quoted.msg || m.quoted).mimetype || '';
+    const type = ['image', 'video', 'audio'].find((t) => mimetype.startsWith(t));
+    if (type) return { kind: type, buffer: await m.quoted.download(), caption: '', mimetype, ptt: type === 'audio' };
+  }
+  return null;
+}
+
+const sendMedia = (ednut, dest, media, quoted) => {
+  const content =
+    media.kind === 'image' ? { image: media.buffer, caption: media.caption || '' } :
+    media.kind === 'video' ? { video: media.buffer, caption: media.caption || '' } :
+    { audio: media.buffer, mimetype: media.mimetype || 'audio/ogg; codecs=opus', ptt: !!media.ptt };
+  return ednut.sendMessage(dest, content, { quoted });
 };
 
 module.exports = {
   command: ["vv", "readviewonce"],
   alias: ["retrieve"],
-  description: "Open a view-once, or review the saved ones",
+  description: "Reply to a view-once to open it here",
   category: "Tool",
 
-  async execute(m, { ednut, args = [], reply, isOwner, isSudo, isModerator, isHighStaff }) {
+  async execute(m, { ednut, reply, isOwner, isSudo, isModerator, isHighStaff }) {
     try {
       if (!(m.key?.fromMe || isOwner || isSudo || isModerator || isHighStaff || m.isModerator)) {
         return reply('❌ Only the owner, a sudo or a moderator can use this.');
       }
+      if (!replyInfo(m)) return reply('❌ Reply to a view-once picture, video or voice note with *.vv*');
 
-      const me = digits(m.key?.fromMe ? (process.env.OWNER_NUMBER || ednut.user?.id).split(',')[0]
-        : (m.senderAlt || m.key?.participantAlt || m.sender));
-      const myDm = `${me}@s.whatsapp.net`;
-
-      const ci = Object.values(unwrap(m.message)).find((n) => n?.contextInfo?.stanzaId)?.contextInfo;
-
-      // 1) reply to a view-once / media
-      if (ci) {
-        const saved = savedList().find((s) => s.id === ci.stanzaId);
-        if (saved) return await send(ednut, m.chat, saved, readSaved(saved), m);
-
-        const inner = unwrap(ci.quotedMessage);
-        const kind = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
-        const node = kind && inner[`${kind}Message`];
-        if (!node?.mediaKey) return reply('❌ WhatsApp did not give the bot the media for that message, and no saved copy exists.');
-
-        let buffer;
-        try {
-          const key = { remoteJid: m.chat, id: ci.stanzaId, participant: ci.participant };
-          buffer = await downloadMediaMessage({ key, message: inner }, 'buffer', {},
-            { logger: console, reuploadRequest: (x) => ednut.updateMediaMessage(x) });
-        } catch {
-          const chunks = [];
-          for await (const c of await downloadContentFromMessage(node, kind)) chunks.push(c);
-          buffer = Buffer.concat(chunks);
-        }
-        return await send(ednut, m.chat, { kind, caption: node.caption || '', mimetype: node.mimetype, ptt: !!node.ptt }, buffer, m);
-      }
-
-      // 2) review saved ones (always to your own DM, so private ones never show in groups)
-      const list = savedList();
-      if (!list.length) return reply('📭 No saved view-once yet.');
-
-      const n = parseInt(args[0], 10);
-      if (n) {
-        const item = list[n - 1];
-        if (!item) return reply(`❌ Pick a number from 1 to ${list.length}.`);
-        await send(ednut, myDm, item, readSaved(item));
-        return;
-      }
-
-      const lines = list.map((s, i) =>
-        `${i + 1}. ${s.kind} from +${digits(s.sender)}${String(s.chat).endsWith('@g.us') ? ' (group)' : ''} - ${new Date(s.at).toLocaleString('en-GB', { timeZone: process.env.TIME_ZONE || 'Africa/Lagos' })}`);
-      await ednut.sendMessage(myDm, { text: `👁 *Saved view-once*\n\n${lines.join('\n')}\n\nSend *.vv 1* to open one.` });
+      const media = await getMedia(m, ednut);
+      if (!media) return reply('❌ I could not get the media from that message.');
+      await sendMedia(ednut, m.chat, media, m);
     } catch (err) {
       console.error('[vv]', err);
       reply(`❌ Failed: ${err.message}`);
     }
   }
 };
+
+module.exports.replyInfo = replyInfo;
+module.exports.getMedia = getMedia;
+module.exports.sendMedia = sendMedia;
