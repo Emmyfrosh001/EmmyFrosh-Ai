@@ -10,7 +10,7 @@ module.exports = {
 
   async execute(m, { ednut, msg, prefix, command, isOwner }) {
     try {
-      if (!isOwner) return m.reply(msg.owner);
+      if (!isOwner && !m.key?.fromMe) return m.reply(msg.owner);
       if (!replyInfo(m)) {
         return m.reply(`*Reply to an image, video, or audio with the caption ${prefix + command}*`);
       }
