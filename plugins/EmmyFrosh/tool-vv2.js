@@ -1,3 +1,7 @@
+// plugins/EmmyFrosh/tool-vv2.js
+//   .vvd (reply to a view-once) -> sends it to your DM
+const { replyInfo, getMedia, sendMedia } = require('./tools-vv');
+
 module.exports = {
   command: ["vvd"],
   alias: ["todm"],
@@ -7,32 +11,19 @@ module.exports = {
   async execute(m, { ednut, msg, prefix, command, isOwner }) {
     try {
       if (!isOwner) return m.reply(msg.owner);
-
-      if (!m.quoted) {
+      if (!replyInfo(m)) {
         return m.reply(`*Reply to an image, video, or audio with the caption ${prefix + command}*`);
       }
 
-      let mime = (m.quoted.msg || m.quoted).mimetype || '';
+      const media = await getMedia(m, ednut);
+      if (!media) return m.reply('❌ I could not get the media from that message.');
 
-      let messageContent = {};
-      let media = await m.quoted.download();
-
-      if (/image/.test(mime)) {
-        messageContent = { image: media, caption: "" };
-      } else if (/video/.test(mime)) {
-        messageContent = { video: media, caption: "" };
-      } else if (/audio/.test(mime)) {
-        messageContent = { audio: media, mimetype: 'audio/mpeg', ptt: true };
-      } else {
-        return m.reply(`❌ Unsupported media type!\nReply to an image, video, or audio with *${prefix + command}*`);
-      }
-
-      // Send the media to the command sender instead of bot number
-      await ednut.sendMessage(m.sender, messageContent, { quoted: m });
-
+      // to the person who typed the command (their number, not the bot's)
+      const me = m.key?.fromMe ? ednut.user.id : (m.senderAlt || m.key?.participantAlt || m.sender);
+      await sendMedia(ednut, `${me.split('@')[0].split(':')[0]}@${me.split('@')[1] || 's.whatsapp.net'}`, media, m);
     } catch (err) {
-      console.error('Error processing media:', err);
-      m.reply(`❌ Failed to process media. Please try again.`);
+      console.error('[vvd]', err);
+      m.reply('❌ Failed to process media. Please try again.');
     }
   }
 };
