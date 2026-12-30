@@ -299,6 +299,17 @@ const onUpsert = (ednut, { messages }) => {
                     if (typeof ednut.requestPlaceholderResend === 'function' && mek.key.id) {
                         Promise.resolve(ednut.requestPlaceholderResend(mek.key)).catch(() => {});
                     }
+                    const now = Date.now();
+                    if (now - (global.__antivvStubNote || 0) > 20000) {   // at most one notice per 20s
+                        global.__antivvStubNote = now;
+                        const dm = ownerDmJid(ednut);
+                        if (dm) ednut.sendMessage(dm, {
+                            text: `⚠️ *Anti View-Once:* a message from ${stats.lastStub} reached the bot with NO content.\n\n` +
+                                  (global.__vvAndroidPatched
+                                      ? `If that was a view-once, WhatsApp still withheld it even though the bot logged in as Android. Reply .vv to it if you can see it quoted.`
+                                      : `If that was a view-once, WhatsApp withheld it because the bot is logged in as a web device. Start the bot with: node -r ./vvpatch.cjs index.js`)
+                        }).catch(() => {});
+                    }
                 }
                 continue;
             }
