@@ -235,7 +235,6 @@ const handle = async (ednut, mek) => {
     seen.add(id);
     if (seen.size > SEEN_LIMIT) seen.delete(seen.values().next().value);
 
-    if (mek.key.fromMe) return;                          // never react to our own sends
     if (mek.key.remoteJid === 'status@broadcast') return;
 
     const chat = mek.key.remoteJid;
@@ -247,12 +246,18 @@ const handle = async (ednut, mek) => {
         if (u.mode === 'dm') dests.add(`${u.d}@s.whatsapp.net`);
         else if (u.mode === 'group') dests.add(chat);
     }
-    if (isOffAll()) return;   // still saved for .vv even if nobody gets auto-copies
+    const mine = !!mek.key.fromMe;
+    if (mine) dests.clear();   // your own view-once: only save it for .vv / .vvd, no auto-copy
 
     stats.seen++;
     try {
         const stored = messageStore.get(id)?.message;
         const media = await fetchMedia(ednut, mek.key, [['original', mek.message], ['stored copy', stored]]);
+
+        if (mine) {
+            saveCopy(id, ednut.user?.id, chat, media);
+            return;
+        }
 
         const { text: header, sender } = await buildHeader(ednut, mek, media.d.kind);
         saveCopy(id, mek.key.participantAlt || sender, chat, media);
@@ -270,7 +275,7 @@ const handle = async (ednut, mek) => {
         stats.failed++;
         stats.lastError = e?.message || String(e);
         console.log('[ANTIVV] failed:', stats.lastError, e?.notes || '');
-        const dm = ownerDmJid(ednut);
+        const dm = !mine && ownerDmJid(ednut);
         if (dm) {
             await ednut.sendMessage(dm, {
                 text: `⚠️ *Anti View-Once:* could not save a view-once from ${isGroup ? 'group ' + digits(chat) : 'DM ' + digits(chat)}\n` +
