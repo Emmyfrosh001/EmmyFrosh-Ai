@@ -312,49 +312,40 @@ mentions: [target]
 
 // ==========================
 
+const mode = group.antilink ? "✅ ᴅᴇʟᴇᴛᴇ"
+
+: group.antilink2 ? "✅ ᴋɪᴄᴋ"
+
+: group.antilink3 ? "✅ ᴡᴀʀɴ"
+
+: group.antilink4 ? "✅ ᴡᴀʀɴᴋɪᴄᴋ"
+
+: "❌ ᴏꜰꜰ"
+
+const links = group.allowedLinks.length
+
+? "\n" + group.allowedLinks.join("\n")
+
+: "ɴᴏɴᴇ"
+
 return reply(
 
-`🔗 *ANTILINK SETTINGS*
+`🔗 *ᴀɴᴛɪʟɪɴᴋ ꜱᴇᴛᴛɪɴɢꜱ*
 
-📌 Delete Mode: ${group.antilink ? "ON" : "OFF"}
+• ᴍᴏᴅᴇ: ${mode}
+• ᴡᴀʀɴ ʟɪᴍɪᴛ: ${group.maxWarnings}
+• ᴀʟʟᴏᴡᴇᴅ ʟɪɴᴋꜱ: ${links}
 
-📌 Kick Mode: ${group.antilink2 ? "ON" : "OFF"}
-
-📌 Warn Mode: ${group.antilink3 ? "ON" : "OFF"}
-
-📌 WarnKick Mode: ${group.antilink4 ? "ON" : "OFF"}
-
-⚠️ Warn Limit: ${group.maxWarnings}
-
-🔗 Allowed Links:
-
-${group.allowedLinks.length ? group.allowedLinks.join("\n") : "None"}
-
-━━━━━━━━━━━━━━━
-
-📚 COMMANDS
-
-.antilink on
-
-.antilink kick
-
-.antilink warn
-
-.antilink warnkick
-
-.antilink off
-
-.antilink allow <link> (or reply)
-
-.antilink unallow <link> (or reply)
-
-.antilink unallow all
-
-.antilink setwarn 1-20
-
-.antilink reset @user
-
-.antilink reset all`
+*ᴄᴏᴍᴍᴀɴᴅꜱ:*
+• .ᴀɴᴛɪʟɪɴᴋ ᴏɴ
+• .ᴀɴᴛɪʟɪɴᴋ ᴋɪᴄᴋ
+• .ᴀɴᴛɪʟɪɴᴋ ᴡᴀʀɴ
+• .ᴀɴᴛɪʟɪɴᴋ ᴡᴀʀɴᴋɪᴄᴋ
+• .ᴀɴᴛɪʟɪɴᴋ ᴏꜰꜰ
+• .ᴀɴᴛɪʟɪɴᴋ ᴀʟʟᴏᴡ <ʟɪɴᴋ>
+• .ᴀɴᴛɪʟɪɴᴋ ᴜɴᴀʟʟᴏᴡ <ʟɪɴᴋ/ᴀʟʟ>
+• .ᴀɴᴛɪʟɪɴᴋ ꜱᴇᴛᴡᴀʀɴ 1-20
+• .ᴀɴᴛɪʟɪɴᴋ ʀᴇꜱᴇᴛ <@ᴜꜱᴇʀ/ᴀʟʟ>`
 
 )
 
