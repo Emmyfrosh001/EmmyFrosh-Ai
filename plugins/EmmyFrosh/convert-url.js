@@ -1,6 +1,10 @@
 const axios = require("axios");
 const FormData = require("form-data");
-const mime = require("mime-types");
+const crypto = require("crypto");
+
+const CLOUD_NAME = "dngglzkrl";
+const UPLOAD_PRESET = "emmyfrosh"; // must be an UNSIGNED preset
+const BRAND = "Emmyfrosh";
 
 module.exports = [
   {
@@ -11,35 +15,17 @@ module.exports = [
 
     execute: async (m, { ednut, reply }) => {
       try {
-
-        // MUST REPLY
-        if (!m.quoted) {
-          return reply("❌ Reply to image, video, or audio.");
-        }
-
         const quoted = m.quoted;
 
-        if (!quoted.download) {
-          return reply("❌ Cannot download this media.");
-        }
+        if (!quoted) return reply("❌ Reply to image, video, or audio.");
+        if (!quoted.download) return reply("❌ Cannot download this media.");
+        if (quoted.viewOnce || quoted.msg?.viewOnce) return reply("❌ View-once media can't be uploaded.");
 
-        const mimeType = quoted.mimetype || "";
+        const mimeType = quoted.mimetype || quoted.msg?.mimetype || "";
 
-        // VALIDATE MEDIA
-        if (
-          !mimeType.startsWith("image") &&
-          !mimeType.startsWith("video") &&
-          !mimeType.startsWith("audio")
-        ) {
-          return reply("❌ Unsupported media.");
-        }
-
-        // =========================
-        // DOWNLOAD MEDIA
-        // =========================
+        if (!/^(image|video|audio)\//.test(mimeType)) return reply("❌ Unsupported media.");
 
         let buffer;
-
         try {
           buffer = await quoted.download();
         } catch (e) {
@@ -47,64 +33,35 @@ module.exports = [
           return reply("❌ Failed to download media.");
         }
 
-        if (!buffer || !buffer.length) {
-          return reply("❌ Empty media buffer.");
-        }
+        if (!buffer || !buffer.length) return reply("❌ Empty media buffer.");
+        if (buffer.length > 40 * 1024 * 1024) return reply("❌ File is bigger than 40MB.");
 
-        // =========================
-        // FILE EXTENSION
-        // =========================
+        // Cloudinary handles audio under "video"
+        const type = mimeType.startsWith("image/") ? "image" : "video";
 
-        const ext =
-          mime.extension(mimeType) || "bin";
+        const form = new FormData();
+        form.append("file", buffer, { filename: "upload", contentType: mimeType });
+        form.append("upload_preset", UPLOAD_PRESET);
+        form.append("public_id", `${BRAND}/${BRAND}-${crypto.randomBytes(4).toString("hex")}`);
 
-        // =========================
-        // UPLOAD TO UGUU
-        // =========================
-
-        let uploadedUrl;
-
+        let url;
         try {
-
-          const form = new FormData();
-
-          form.append(
-            "files[]",
-            buffer,
-            `file.${ext}`
-          );
-
           const res = await axios.post(
-            "https://uguu.se/upload.php",
+            `https://api.cloudinary.com/v1_1/${CLOUD_NAME}/${type}/upload`,
             form,
-            {
-              headers: form.getHeaders()
-            }
+            { headers: form.getHeaders(), maxBodyLength: Infinity, timeout: 120000 }
           );
-
-          uploadedUrl = res.data.files[0].url;
-
+          url = res.data.secure_url;
+          if (!url) throw new Error("No URL returned");
         } catch (e) {
-          console.log("UPLOAD ERROR:", e);
-          return reply("❌ Failed to upload media.");
+          const why = e.response?.data?.error?.message || e.message;
+          console.log("UPLOAD ERROR:", why);
+          return reply(`❌ Failed to upload media: ${why}`);
         }
 
-        // =========================
-        // SEND RAW URL
-        // =========================
-
-        await ednut.sendMessage(
-          m.chat,
-          {
-            text: uploadedUrl
-          },
-          { quoted: m }
-        );
-
+        await ednut.sendMessage(m.chat, { text: url }, { quoted: m });
       } catch (e) {
-
         console.log("URL ERROR:", e);
-
         reply(`❌ ${e.message}`);
       }
     }
@@ -118,55 +75,24 @@ module.exports = [
 
     execute: async (m, { ednut, text, reply }) => {
       try {
-
         let url = text;
 
-        // GET URL FROM REPLIED MESSAGE
-        if (!url && m.quoted) {
-          url =
-            m.quoted.text ||
-            m.quoted.caption ||
-            "";
-        }
+        if (!url && m.quoted) url = m.quoted.text || m.quoted.caption || "";
 
         if (!url) {
-          return reply(
-            "❌ Reply to a message containing a URL\nor type:\nshorturl https://google.com"
-          );
+          return reply("❌ Reply to a message containing a URL\nor type:\nshorturl https://google.com");
         }
 
-        // EXTRACT URL
-        const match = url.match(
-          /(https?:\/\/[^\s]+)/gi
-        );
+        const match = url.match(/(https?:\/\/[^\s]+)/i);
+        if (!match) return reply("❌ No valid URL found.");
 
-        if (!match) {
-          return reply("❌ No valid URL found.");
-        }
-
-        url = match[0];
-
-        // SHORTEN URL
         const res = await axios.get(
-          "https://tinyurl.com/api-create.php?url=" +
-          encodeURIComponent(url)
+          "https://tinyurl.com/api-create.php?url=" + encodeURIComponent(match[0])
         );
 
-        const shortUrl = res.data.toString();
-
-        // SEND RAW SHORT URL
-        await ednut.sendMessage(
-          m.chat,
-          {
-            text: shortUrl
-          },
-          { quoted: m }
-        );
-
+        await ednut.sendMessage(m.chat, { text: res.data.toString() }, { quoted: m });
       } catch (e) {
-
         console.log("SHORTURL ERROR:", e);
-
         reply("❌ Failed to shorten URL.");
       }
     }
